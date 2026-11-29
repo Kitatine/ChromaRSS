@@ -50,6 +50,7 @@ PKG_DEP = uid("pkgDep")
 PKG_BUILD = uid("pkgBuild")
 ASSETS_REF, ASSETS_BUILD = uid("assetsRef"), uid("assetsBuild")
 EXT_REF, EXT_BUILD = uid("extFolderRef"), uid("extFolderBuild")
+PRIVACY_REF, PRIVACY_BUILD = uid("privacyRef"), uid("privacyBuild")
 PLIST_REF = uid("plistRef")
 EXT_PARENT_GROUP = uid("bundledExtGroup")
 
@@ -83,6 +84,8 @@ for rel in swift_files:
 add(ASSETS_REF, "Assets.xcassets", '{isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; }')
 add(ASSETS_BUILD, "Assets.xcassets in Resources", f"{{isa = PBXBuildFile; fileRef = {ASSETS_REF}; }}")
 add(PLIST_REF, "Info.plist", '{isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; }')
+add(PRIVACY_REF, "PrivacyInfo.xcprivacy", '{isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; }')
+add(PRIVACY_BUILD, "PrivacyInfo.xcprivacy in Resources", f"{{isa = PBXBuildFile; fileRef = {PRIVACY_REF}; }}")
 add(EXT_REF, "bilingual-helper", '{isa = PBXFileReference; lastKnownFileType = folder; path = "bilingual-helper"; sourceTree = "<group>"; }')
 add(EXT_BUILD, "bilingual-helper in Resources", f"{{isa = PBXBuildFile; fileRef = {EXT_REF}; }}")
 add(PRODUCT_REF, "ChromaRSS.app", '{isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ChromaRSS.app; sourceTree = BUILT_PRODUCTS_DIR; }')
@@ -100,7 +103,7 @@ for rel, gid in group_ids.items():
     add(gid, os.path.basename(rel), f'{{isa = PBXGroup; children = ({kid_list}); path = "{os.path.basename(rel)}"; sourceTree = "<group>"; }}')
 
 top_kids = [i for i, _ in sorted(group_children.get("", []), key=lambda x: x[1])]
-top_kids += [EXT_PARENT_GROUP, ASSETS_REF, PLIST_REF]
+top_kids += [EXT_PARENT_GROUP, ASSETS_REF, PLIST_REF, PRIVACY_REF]
 add(APP_GROUP, "ChromaRSS", f'{{isa = PBXGroup; children = ({", ".join(top_kids)}); path = ChromaRSS; sourceTree = "<group>"; }}')
 add(PRODUCTS_GROUP, "Products", f'{{isa = PBXGroup; children = ({PRODUCT_REF}); name = Products; sourceTree = "<group>"; }}')
 add(MAIN_GROUP, "mainGroup", f'{{isa = PBXGroup; children = ({APP_GROUP}, {PRODUCTS_GROUP}); sourceTree = "<group>"; }}')
@@ -108,7 +111,7 @@ add(MAIN_GROUP, "mainGroup", f'{{isa = PBXGroup; children = ({APP_GROUP}, {PRODU
 # build phases
 add(SOURCES_PHASE, "Sources", f'{{isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = ({", ".join(b for b, _ in build_files)}); runOnlyForDeploymentPostprocessing = 0; }}')
 add(FRAMEWORKS_PHASE, "Frameworks", f"{{isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = ({PKG_BUILD}); runOnlyForDeploymentPostprocessing = 0; }}")
-add(RESOURCES_PHASE, "Resources", f"{{isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = ({ASSETS_BUILD}, {EXT_BUILD}); runOnlyForDeploymentPostprocessing = 0; }}")
+add(RESOURCES_PHASE, "Resources", f"{{isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = ({ASSETS_BUILD}, {EXT_BUILD}, {PRIVACY_BUILD}); runOnlyForDeploymentPostprocessing = 0; }}")
 
 # package
 add(LOCAL_PKG, 'XCLocalSwiftPackageReference "Packages/ChromaRSSCore"', "{isa = XCLocalSwiftPackageReference; relativePath = Packages/ChromaRSSCore; }")
@@ -183,7 +186,7 @@ tgt = {
     "GENERATE_INFOPLIST_FILE": "YES",
     "INFOPLIST_FILE": "ChromaRSS/Info.plist",
     "LD_RUNPATH_SEARCH_PATHS": '("$(inherited)", "@executable_path/Frameworks")',
-    "MARKETING_VERSION": "1.0",
+    "MARKETING_VERSION": "1.0.0",
     "PRODUCT_BUNDLE_IDENTIFIER": BUNDLE_ID,
     "PRODUCT_NAME": '"$(TARGET_NAME)"',
     "SUPPORTED_PLATFORMS": '"iphoneos iphonesimulator macosx"',
