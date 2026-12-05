@@ -9,6 +9,8 @@ struct ExtensionBrowserView: View {
 
     @Environment(ExtensionManager.self) private var manager
     @Environment(\.chromaTheme) private var theme
+    @Environment(\.chromaSurfaceStyle) private var surfaceStyle
+    @Environment(\.chromaAccent) private var accent
     @Environment(\.dismiss) private var dismiss
     @State private var session: BrowserSession?
     @State private var showTabs = false
@@ -252,10 +254,16 @@ struct ExtensionBrowserView: View {
             if let tab, tab.isLoading {
                 ProgressView(value: tab.progress)
                     .progressViewStyle(.linear)
-                    .tint(ChromaPalette.unreadIndigo)
+                    .tint(accent.color)
             }
         }
-        .background(theme.surfaceColor)
+        .background {
+            if surfaceStyle == .solid {
+                theme.surfaceColor
+            } else {
+                Rectangle().fill(.ultraThinMaterial)
+            }
+        }
         .sheet(isPresented: $showTabs) { tabSwitcher(session) }
     }
 
@@ -342,7 +350,13 @@ struct ExtensionBrowserView: View {
         }
         .padding(.horizontal, ChromaSpacing.m)
         .padding(.vertical, ChromaSpacing.xs)
-        .background(theme.surfaceColor)
+        .background {
+            if surfaceStyle == .solid {
+                theme.surfaceColor
+            } else {
+                Rectangle().fill(.ultraThinMaterial)
+            }
+        }
         .sheet(isPresented: $showSummary) { summarySheet }
     }
 

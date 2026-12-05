@@ -20,24 +20,38 @@ struct ArticleListView: View {
     let title: String
     var selectedArticle: Binding<Article?>? = nil
     var showEmptyStarterButton: Bool = false
+    var enableGroupSwitcher: Bool = false
 
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @Environment(\.chromaTheme) private var theme
     @Environment(FeedSyncService.self) private var sync
     @Environment(AppSettings.self) private var settings
     @Query private var articles: [Article]
+    @Query(sort: \Feed.title) private var allFeeds: [Feed]
 
     @State private var search = ""
     @State private var filter: StreamFilter = .all
     @State private var browserTarget: BrowserTarget?
     @State private var readerArticle: Article?
     @State private var showAddFeed = false
+    @State private var selectedGroup: String?
+    @State private var selectedFeedURLInGroup: String?
+    @State private var manageGroupTarget: ManageGroupTarget?
+    @State private var hasAppliedLaunchGroup = false
 
-    init(scope: Scope, title: String, selectedArticle: Binding<Article?>? = nil, showEmptyStarterButton: Bool = false) {
+    init(
+        scope: Scope,
+        title: String,
+        selectedArticle: Binding<Article?>? = nil,
+        showEmptyStarterButton: Bool = false,
+        enableGroupSwitcher: Bool = false
+    ) {
         self.scope = scope
         self.title = title
         self.selectedArticle = selectedArticle
         self.showEmptyStarterButton = showEmptyStarterButton
+        self.enableGroupSwitcher = enableGroupSwitcher
         let sort = [SortDescriptor(\Article.sortDate, order: .reverse)]
         switch scope {
         case .all, .today, .folder, .unread:
@@ -49,6 +63,32 @@ struct ArticleListView: View {
         }
     }
 
+    private var activeGroupFeedURLs: Set<String>? {
+        if case .folder(let name) = scope {
+            if let feedURL = selectedFeedURLInGroup {
+                return [feedURL]
+            }
+            return Set(allFeeds.filter { FeedGrouping.folderName(for: $0) == name }.map(\.feedURL))
+        }
+        if enableGroupSwitcher, let group = selectedGroup {
+            if let feedURL = selectedFeedURLInGroup {
+                return [feedURL]
+            }
+            return Set(allFeeds.filter { FeedGrouping.folderName(for: $0) == group }.map(\.feedURL))
+        }
+        return nil
+    }
+
+    private var activeSingleFeed: Feed? {
+        if case .feed(let url) = scope {
+            return allFeeds.first(where: { $0.feedURL == url })
+        }
+        if let url = selectedFeedURLInGroup {
+            return allFeeds.first(where: { $0.feedURL == url })
+        }
+        return nil
+    }
+
     private var scopedArticles: [Article] {
         switch scope {
         case .unread:
@@ -57,7 +97,13 @@ struct ArticleListView: View {
         case .today:
             return articles.filter { Calendar.current.isDateInToday($0.sortDate) }
         case .folder(let name):
-            return articles.filter { ($0.feed?.folderName?.nilIfEmpty ?? "Subscriptions") == name }
+            let allowed = activeGroupFeedURLs ?? Set(allFeeds.filter { FeedGrouping.folderName(for: $0) == name }.map(\.feedURL))
+            return articles.filter { allowed.contains($0.feedURL) }
+        case .all:
+            if let allowed = activeGroupFeedURLs {
+                return articles.filter { allowed.contains($0.feedURL) }
+            }
+            return articles
         default:
             return articles
         }
@@ -86,9 +132,39 @@ struct ArticleListView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if enableGroupSwitcher && !allFeeds.isEmpty {
+                FeedGroupBar(
+                    feeds: allFeeds,
+                    selectedGroup: $selectedGroup,
+                    selectedFeedURL: $selectedFeedURLInGroup,
+                    onManageGroup: { manageGroupTarget = $0 },
+                    onMoveFeed: { feed, folder in
+                        feed.folderName = folder
+                        try? modelContext.save()
+                    },
+                    onDeleteFeed: { deleteFeed($0) }
+                )
+            } else if case .folder(let folderName) = scope {
+                let folderFeeds = allFeeds.filter { FeedGrouping.folderName(for: $0) == folderName }
+                if !folderFeeds.isEmpty {
+                    GroupFeedsChipStrip(
+                        groupName: folderName,
+                        groupFeeds: folderFeeds,
+                        allFolderNames: FeedGrouping.existingFolderNames(from: allFeeds),
+                        selectedFeedURL: $selectedFeedURLInGroup,
+                        onEditGroup: { manageGroupTarget = .editGroup(folderName) },
+                        onMoveFeed: { feed, folder in
+                            feed.folderName = folder
+                            try? modelContext.save()
+                        },
+                        onDeleteFeed: { deleteFeed($0) }
+                    )
+                    .padding(.top, ChromaSpacing.xs)
+                }
+            }
+
             if !scopedArticles.isEmpty {
                 FilterPillBar(selection: $filter, unreadCount: unreadCount)
-                    .background(theme.canvasColor)
             }
 
             if let err = sync.lastError {
@@ -159,10 +235,9 @@ struct ArticleListView: View {
                     .padding(.vertical, ChromaSpacing.xs)
                 }
             }
-            .background(theme.canvasColor)
         }
-        .background(theme.canvasColor.ignoresSafeArea())
-        .navigationTitle(title)
+        .chromaCanvasBackground()
+        .navigationTitle(navigationTitleText)
         .chromaInlineTitle()
         .searchable(text: $search, prompt: "Search articles")
         .refreshable { await refresh() }
@@ -175,6 +250,20 @@ struct ArticleListView: View {
                     Button { showAddFeed = true } label: {
                         Label("Subscribe to Feed…", systemImage: "plus.circle")
                     }
+                    if enableGroupSwitcher {
+                        Button { manageGroupTarget = .createNew } label: {
+                            Label("New Feed Group…", systemImage: "folder.badge.plus")
+                        }
+                        if let selectedGroup {
+                            Button { manageGroupTarget = .editGroup(selectedGroup) } label: {
+                                Label("Edit Group \"\(selectedGroup)\"…", systemImage: "slider.horizontal.3")
+                            }
+                        }
+                    } else if case .folder(let folderName) = scope {
+                        Button { manageGroupTarget = .editGroup(folderName) } label: {
+                            Label("Edit Group \"\(folderName)\"…", systemImage: "slider.horizontal.3")
+                        }
+                    }
                     Divider()
                     Button {
                         for article in scopedArticles { article.isRead = true }
@@ -184,6 +273,33 @@ struct ArticleListView: View {
                     Button { Task { await refresh() } } label: {
                         Label("Refresh", systemImage: "arrow.clockwise")
                     }
+                    if let activeFeed = activeSingleFeed {
+                        Divider()
+                        Menu("Move Feed to Group") {
+                            ForEach(FeedGrouping.existingFolderNames(from: allFeeds), id: \.self) { folder in
+                                Button {
+                                    activeFeed.folderName = folder
+                                    try? modelContext.save()
+                                } label: {
+                                    if activeFeed.folderName?.nilIfEmpty == folder {
+                                        Label(folder, systemImage: "checkmark")
+                                    } else {
+                                        Text(folder)
+                                    }
+                                }
+                            }
+                            Divider()
+                            Button("Remove from Group") {
+                                activeFeed.folderName = nil
+                                try? modelContext.save()
+                            }
+                        }
+                        Button(role: .destructive) {
+                            deleteFeed(activeFeed)
+                        } label: {
+                            Label("Delete \"\(activeFeed.title)\"", systemImage: "trash")
+                        }
+                    }
                 } label: {
                     Label("Stream Options", systemImage: "ellipsis.circle")
                         .labelStyle(.iconOnly)
@@ -191,8 +307,40 @@ struct ArticleListView: View {
             }
         }
         .sheet(isPresented: $showAddFeed) { AddFeedSheet() }
+        .sheet(item: $manageGroupTarget) { ManageGroupSheet(target: $0) }
         .chromaBrowserPresentation(item: $browserTarget) { ExtensionBrowserView(target: $0) }
         .navigationDestination(item: $readerArticle) { ArticleReaderView(article: $0) }
+        .onAppear {
+            guard !hasAppliedLaunchGroup else { return }
+            hasAppliedLaunchGroup = true
+            if enableGroupSwitcher, let launchGroup = AppSettings.launchValue("--sim-group") {
+                selectedGroup = launchGroup
+            }
+        }
+    }
+
+    private var navigationTitleText: String {
+        if enableGroupSwitcher, let group = selectedGroup {
+            return group
+        }
+        return title
+    }
+
+    private func deleteFeed(_ feed: Feed) {
+        let deletedURL = feed.feedURL
+        withAnimation(.snappy(duration: 0.2)) {
+            if selectedFeedURLInGroup == deletedURL {
+                selectedFeedURLInGroup = nil
+            }
+            if selectedArticle?.wrappedValue?.feedURL == deletedURL {
+                selectedArticle?.wrappedValue = nil
+            }
+            modelContext.delete(feed)
+            try? modelContext.save()
+        }
+        if case .feed = scope {
+            dismiss()
+        }
     }
 
     @ViewBuilder

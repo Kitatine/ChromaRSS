@@ -4,6 +4,7 @@ struct RootTabView: View {
     @Environment(AppSettings.self) private var settings
     @Environment(ExtensionManager.self) private var manager
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var selectedTab: String = AppSettings.launchValue("--sim-tab") ?? "stream"
 
     var body: some View {
         @Bindable var m = manager
@@ -26,24 +27,32 @@ struct RootTabView: View {
         }
         .environment(\.chromaTheme, settings.readerTheme)
         .environment(\.chromaHeadlineDesign, settings.headlineDesign)
+        .environment(\.chromaSurfaceStyle, settings.surfaceStyle)
+        .environment(\.chromaAccent, settings.accentStyle)
+        .tint(settings.accentStyle.color)
         .preferredColorScheme(settings.readerTheme.colorScheme)
     }
 
     private var compactTabs: some View {
-        TabView {
-            Tab("Stream", systemImage: "newspaper.fill") {
+        TabView(selection: $selectedTab) {
+            Tab("Stream", systemImage: "newspaper.fill", value: "stream") {
                 NavigationStack {
-                    ArticleListView(scope: .all, title: "ChromaRSS", showEmptyStarterButton: true)
+                    ArticleListView(
+                        scope: .all,
+                        title: "ChromaRSS",
+                        showEmptyStarterButton: true,
+                        enableGroupSwitcher: true
+                    )
                 }
             }
-            Tab("Library", systemImage: "square.grid.2x2.fill") {
+            Tab("Library", systemImage: "square.grid.2x2.fill", value: "library") {
                 FeedsListView()
             }
-            Tab("Plugins", systemImage: "puzzlepiece.extension.fill") {
+            Tab("Plugins", systemImage: "puzzlepiece.extension.fill", value: "plugins") {
                 ExtensionManagerView()
             }
             .badge(manager.enabledRecords.count)
-            Tab("Settings", systemImage: "gearshape.fill") {
+            Tab("Settings", systemImage: "gearshape.fill", value: "settings") {
                 SettingsView()
             }
         }

@@ -17,6 +17,7 @@ struct InoreaderWorkspaceView: View {
 
     @Environment(\.modelContext) private var modelContext
     @Environment(\.chromaTheme) private var theme
+    @Environment(\.chromaAccent) private var accent
     @Environment(AppSettings.self) private var settings
     @Environment(ExtensionManager.self) private var manager
     @Environment(FeedSyncService.self) private var sync
@@ -27,6 +28,7 @@ struct InoreaderWorkspaceView: View {
     @State private var selection: WorkspaceSidebarItem? = .unread
     @State private var selectedArticle: Article?
     @State private var showAddFeed = false
+    @State private var manageGroupTarget: ManageGroupTarget?
     @State private var collapsedFolders: Set<String> = []
 
     var body: some View {
@@ -42,7 +44,7 @@ struct InoreaderWorkspaceView: View {
         }
         .sheet(isPresented: $showAddFeed) {
             AddFeedSheet { feed in
-                let folder = feed.folderName?.nilIfEmpty ?? "Subscriptions"
+                let folder = FeedGrouping.folderName(for: feed)
                 collapsedFolders.remove(folder)
                 selection = .feed(feed.feedURL)
                 if selectedArticle == nil {
@@ -50,6 +52,7 @@ struct InoreaderWorkspaceView: View {
                 }
             }
         }
+        .sheet(item: $manageGroupTarget) { ManageGroupSheet(target: $0) }
         .sheet(item: $m.optionsRequest) { request in
             ExtensionOptionsSheet(extensionContext: request.context)
         }
@@ -76,11 +79,11 @@ struct InoreaderWorkspaceView: View {
         let unreadCount = allArticles.filter { !$0.isRead }.count
         let todayCount = allArticles.filter { Calendar.current.isDateInToday($0.sortDate) }.count
         let savedCount = allArticles.filter(\.isStarred).count
-        let groups = Dictionary(grouping: feeds) { ($0.folderName?.nilIfEmpty) ?? "Subscriptions" }
+        let groups = Dictionary(grouping: feeds) { FeedGrouping.folderName(for: $0) }
 
         return List(selection: $selection) {
             Section("Smart Streams") {
-                sidebarBadgeRow(title: "Unread", systemImage: "circle.inset.filled", tint: ChromaPalette.unreadIndigo, count: unreadCount)
+                sidebarBadgeRow(title: "Unread", systemImage: "circle.inset.filled", tint: accent.color, count: unreadCount)
                     .tag(WorkspaceSidebarItem.unread)
                 sidebarBadgeRow(title: "Today", systemImage: "sun.max.fill", tint: ChromaPalette.teal, count: todayCount)
                     .tag(WorkspaceSidebarItem.today)
@@ -117,7 +120,7 @@ struct InoreaderWorkspaceView: View {
                             .buttonStyle(.borderless)
 
                             Image(systemName: "folder.fill")
-                                .foregroundStyle(ChromaPalette.unreadIndigo)
+                                .foregroundStyle(accent.color)
                             Text(folder)
                                 .fontWeight(.medium)
                                 .lineLimit(1)
@@ -130,6 +133,18 @@ struct InoreaderWorkspaceView: View {
                         }
                         .contentShape(Rectangle())
                         .tag(WorkspaceSidebarItem.folder(folder))
+                        .contextMenu {
+                            Button {
+                                manageGroupTarget = .editGroup(folder)
+                            } label: {
+                                Label("Edit Group Feeds…", systemImage: "slider.horizontal.3")
+                            }
+                            Button {
+                                manageGroupTarget = .createNew
+                            } label: {
+                                Label("New Group…", systemImage: "folder.badge.plus")
+                            }
+                        }
 
                         if !isCollapsed {
                             ForEach(folderFeeds) { feed in
@@ -146,24 +161,53 @@ struct InoreaderWorkspaceView: View {
                                 .padding(.leading, 18)
                                 .contentShape(Rectangle())
                                 .tag(WorkspaceSidebarItem.feed(feed.feedURL))
+                                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                    Button(role: .destructive) {
+                                        deleteSidebarFeed(feed)
+                                    } label: {
+                                        Label("Delete", systemImage: "trash")
+                                    }
+                                }
                                 .contextMenu {
                                     Button {
                                         Task { try? await sync.refresh(feed: feed, in: modelContext) }
                                     } label: {
                                         Label("Refresh Feed", systemImage: "arrow.clockwise")
                                     }
+                                    Menu("Move to Group", systemImage: "folder") {
+                                        ForEach(FeedGrouping.existingFolderNames(from: feeds), id: \.self) { folderName in
+                                            Button {
+                                                feed.folderName = folderName
+                                                try? modelContext.save()
+                                            } label: {
+                                                if feed.folderName?.nilIfEmpty == folderName {
+                                                    Label(folderName, systemImage: "checkmark")
+                                                } else {
+                                                    Text(folderName)
+                                                }
+                                            }
+                                        }
+                                        Divider()
+                                        Button("Ungrouped") {
+                                            feed.folderName = nil
+                                            try? modelContext.save()
+                                        }
+                                        Button("New Group…") {
+                                            manageGroupTarget = .createNew
+                                        }
+                                    }
                                     Button {
                                         feed.preferExtensionBrowser.toggle()
+                                        try? modelContext.save()
                                     } label: {
                                         Label(feed.preferExtensionBrowser ? "Default to Reader View" : "Default to Extension Browser",
                                               systemImage: feed.preferExtensionBrowser ? "doc.text" : "puzzlepiece.extension")
                                     }
                                     Divider()
                                     Button(role: .destructive) {
-                                        if selection == .feed(feed.feedURL) { selection = .all }
-                                        modelContext.delete(feed)
+                                        deleteSidebarFeed(feed)
                                     } label: {
-                                        Label("Unsubscribe", systemImage: "trash")
+                                        Label("Delete Feed", systemImage: "trash")
                                     }
                                 }
                             }
@@ -175,10 +219,19 @@ struct InoreaderWorkspaceView: View {
                     Text("Feeds")
                     Spacer()
                     Button {
+                        manageGroupTarget = .createNew
+                    } label: {
+                        Image(systemName: "folder.badge.plus")
+                            .foregroundStyle(accent.color)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("New Feed Group")
+
+                    Button {
                         showAddFeed = true
                     } label: {
                         Image(systemName: "plus.circle.fill")
-                            .foregroundStyle(ChromaPalette.unreadIndigo)
+                            .foregroundStyle(accent.color)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Add Feed")
@@ -233,15 +286,26 @@ struct InoreaderWorkspaceView: View {
                         ?? allArticles.first(where: { $0.feedURL == url })
                 }
             case .folder(let name):
-                let currentFolder = selectedArticle?.feed?.folderName?.nilIfEmpty ?? "Subscriptions"
+                let currentFolder = FeedGrouping.folderName(for: selectedArticle?.feed)
                 if selectedArticle == nil || currentFolder != name {
-                    selectedArticle = allArticles.first(where: { ($0.feed?.folderName?.nilIfEmpty ?? "Subscriptions") == name && !$0.isRead })
-                        ?? allArticles.first(where: { ($0.feed?.folderName?.nilIfEmpty ?? "Subscriptions") == name })
+                    selectedArticle = allArticles.first(where: { FeedGrouping.folderName(for: $0.feed) == name && !$0.isRead })
+                        ?? allArticles.first(where: { FeedGrouping.folderName(for: $0.feed) == name })
                 }
             default:
                 break
             }
         }
+    }
+
+    private func deleteSidebarFeed(_ feed: Feed) {
+        if selection == .feed(feed.feedURL) {
+            selection = .all
+        }
+        if selectedArticle?.feedURL == feed.feedURL {
+            selectedArticle = nil
+        }
+        modelContext.delete(feed)
+        try? modelContext.save()
     }
 
     private func sidebarBadgeRow(title: String, systemImage: String, tint: Color, count: Int) -> some View {
@@ -299,7 +363,7 @@ struct InoreaderWorkspaceView: View {
                 systemImage: "puzzlepiece.extension.fill",
                 description: Text("Install Immersive Translate or any .crx/.zip plugin on the left, then select an article from any feed to read with it.")
             )
-            .background(theme.canvasColor)
+            .chromaCanvasBackground()
         } else if let article = selectedArticle {
             let useExtension = article.feed?.preferExtensionBrowser ?? settings.defaultOpenInExtensionBrowser
             if useExtension, let url = article.resolvedURL {
@@ -328,7 +392,7 @@ struct InoreaderWorkspaceView: View {
                     }
                 }
             }
-            .background(theme.canvasColor)
+            .chromaCanvasBackground()
         }
     }
 }

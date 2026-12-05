@@ -19,6 +19,10 @@ struct SettingsView: View {
         @Bindable var settings = settings
         NavigationStack {
             Form {
+                Section("Surface Material & Accent") {
+                    surfaceStyleStudio(settings: settings)
+                    accentColorStudio(settings: settings)
+                }
                 Section("Appearance & Layout") {
                     Picker("Stream Layout", selection: $settings.streamLayout) {
                         ForEach(StreamLayoutMode.allCases) { mode in
@@ -41,7 +45,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Reading")
                 } footer: {
-                    Text("Applies to newly added feeds. Long-press a feed to change it individually.")
+                    Text("Applies to newly added feeds. Tap ⋯ on any feed row to change or unsubscribe individually.")
                 }
                 Section {
                     Toggle("Auto-grant extension permissions", isOn: $settings.autoGrantExtensionPermissions)
@@ -71,7 +75,7 @@ struct SettingsView: View {
             }
             .formStyle(.grouped)
             .scrollContentBackground(.hidden)
-            .background(theme.canvasColor.ignoresSafeArea())
+            .chromaCanvasBackground()
             .navigationTitle("Settings")
             .fileImporter(isPresented: $importing, allowedContentTypes: [.xml, .plainText, .data]) { result in
                 Task { await importOPML(result) }
@@ -82,6 +86,138 @@ struct SettingsView: View {
                 Button("OK", role: .cancel) {}
             } message: { Text(message ?? "") }
         }
+    }
+
+    private func surfaceStyleStudio(settings: AppSettings) -> some View {
+        VStack(alignment: .leading, spacing: ChromaSpacing.s) {
+            Text("Card & Glass Style")
+                .font(.subheadline.weight(.medium))
+
+            HStack(spacing: ChromaSpacing.xs) {
+                ForEach(SurfaceStyle.allCases) { style in
+                    let isSelected = settings.surfaceStyle == style
+                    Button {
+                        withAnimation(.snappy(duration: 0.22)) {
+                            settings.surfaceStyle = style
+                        }
+                    } label: {
+                        VStack(spacing: 6) {
+                            surfaceMiniPreview(style: style, accent: settings.accentStyle)
+                            Text(style.title)
+                                .font(.caption.weight(isSelected ? .bold : .medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                .font(.caption)
+                                .foregroundStyle(isSelected ? settings.accentStyle.color : Color.secondary.opacity(0.45))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .padding(.horizontal, 6)
+                        .background(
+                            isSelected ? settings.accentStyle.color.opacity(0.10) : theme.elevatedColor.opacity(0.55),
+                            in: RoundedRectangle(cornerRadius: ChromaRadius.m)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: ChromaRadius.m)
+                                .strokeBorder(isSelected ? settings.accentStyle.color : theme.borderColor,
+                                              lineWidth: isSelected ? 1.5 : 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func surfaceMiniPreview(style: SurfaceStyle, accent: AccentStyle) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 8)
+                .fill(theme.canvasColor)
+            if style != .solid {
+                Circle()
+                    .fill(accent.color.opacity(0.45))
+                    .frame(width: 28, height: 28)
+                    .blur(radius: 6)
+                    .offset(x: -14, y: -8)
+                Circle()
+                    .fill(accent.secondaryColor.opacity(0.40))
+                    .frame(width: 24, height: 24)
+                    .blur(radius: 6)
+                    .offset(x: 14, y: 10)
+            }
+            Group {
+                switch style {
+                case .liquidGlass:
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(.ultraThinMaterial)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6)
+                                .strokeBorder(Color.white.opacity(0.8), lineWidth: 1)
+                        )
+                case .frostedGlass:
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(.regularMaterial)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6)
+                                .strokeBorder(Color.white.opacity(0.45), lineWidth: 1)
+                        )
+                case .solid:
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(theme.surfaceColor)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6)
+                                .strokeBorder(theme.borderColor, lineWidth: 1)
+                        )
+                }
+            }
+            .padding(7)
+
+            Image(systemName: style.systemImage)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(style == .solid ? AnyShapeStyle(.secondary) : AnyShapeStyle(accent.color))
+        }
+        .frame(height: 48)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func accentColorStudio(settings: AppSettings) -> some View {
+        HStack(spacing: ChromaSpacing.s) {
+            Text("Accent Tint")
+                .font(.subheadline.weight(.medium))
+            Spacer()
+            HStack(spacing: 10) {
+                ForEach(AccentStyle.allCases) { accent in
+                    let isSelected = settings.accentStyle == accent
+                    Button {
+                        withAnimation(.snappy(duration: 0.2)) {
+                            settings.accentStyle = accent
+                        }
+                    } label: {
+                        Circle()
+                            .fill(LinearGradient(colors: [accent.color, accent.secondaryColor],
+                                                 startPoint: .topLeading, endPoint: .bottomTrailing))
+                            .frame(width: 24, height: 24)
+                            .overlay {
+                                if isSelected {
+                                    Image(systemName: "checkmark")
+                                        .font(.caption2.bold())
+                                        .foregroundStyle(.white)
+                                }
+                            }
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(Color.primary.opacity(isSelected ? 0.35 : 0.12), lineWidth: isSelected ? 2 : 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(accent.title) Accent")
+                }
+            }
+        }
+        .padding(.vertical, 2)
     }
 
     private func importOPML(_ result: Result<URL, Error>) async {

@@ -6,6 +6,19 @@ struct AppearanceMenuButton: View {
     var body: some View {
         @Bindable var s = settings
         Menu {
+            Picker("Material", selection: $s.surfaceStyle) {
+                ForEach(SurfaceStyle.allCases) { style in
+                    Label(style.title, systemImage: style.systemImage).tag(style)
+                }
+            }
+            Picker("Accent Color", selection: $s.accentStyle) {
+                ForEach(AccentStyle.allCases) { accent in
+                    Label(accent.title, systemImage: "circle.fill")
+                        .tint(accent.color)
+                        .tag(accent)
+                }
+            }
+            Divider()
             Picker("Layout", selection: $s.streamLayout) {
                 ForEach(StreamLayoutMode.allCases) { mode in
                     Label(mode.title, systemImage: mode.systemImage).tag(mode)
@@ -22,7 +35,7 @@ struct AppearanceMenuButton: View {
                 }
             }
         } label: {
-            Label("Appearance", systemImage: "eye")
+            Label("Appearance", systemImage: "sparkles")
                 .labelStyle(.iconOnly)
         }
     }
@@ -41,6 +54,7 @@ struct FilterPillBar: View {
     @Binding var selection: StreamFilter
     let unreadCount: Int
     @Environment(\.chromaTheme) private var theme
+    @Environment(\.chromaAccent) private var accent
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -59,20 +73,14 @@ struct FilterPillBar: View {
                                     .font(.caption.bold())
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 1)
-                                    .background(isSelected ? Color.white.opacity(0.24) : ChromaPalette.unreadIndigo.opacity(0.14),
+                                    .background(isSelected ? Color.white.opacity(0.24) : accent.color.opacity(0.16),
                                                 in: Capsule())
                             }
                         }
                         .font(.subheadline.weight(.medium))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 7)
-                        .foregroundStyle(isSelected ? .white : .primary)
-                        .background(isSelected ? AnyShapeStyle(ChromaPalette.unreadIndigo) : AnyShapeStyle(theme.surfaceColor),
-                                    in: Capsule())
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(isSelected ? Color.clear : theme.borderColor, lineWidth: 1)
-                        )
+                        .chromaPillSurface(theme: theme, isSelected: isSelected)
                     }
                     .buttonStyle(.plain)
                 }

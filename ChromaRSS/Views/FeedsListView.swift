@@ -4,6 +4,7 @@ import SwiftData
 struct FeedsListView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.chromaTheme) private var theme
+    @Environment(\.chromaAccent) private var accent
     @Environment(FeedSyncService.self) private var sync
     @Environment(AppSettings.self) private var settings
 
@@ -16,6 +17,10 @@ struct FeedsListView: View {
     @State private var exportDoc = OPMLDocument(text: "")
     @State private var message: String?
     @State private var collapsedFolders: Set<String> = []
+    @State private var selectedGroup: String?
+    @State private var isEditingFeeds = CommandLine.arguments.contains("--sim-edit-feeds")
+    @State private var manageGroupTarget: ManageGroupTarget?
+    @State private var hasAppliedLaunchArgs = false
 
     var body: some View {
         NavigationStack {
@@ -26,7 +31,7 @@ struct FeedsListView: View {
                     feedsDashboard
                 }
             }
-            .background(theme.canvasColor.ignoresSafeArea())
+            .chromaCanvasBackground()
             .navigationTitle("Library")
             .toolbar {
                 ToolbarItem(placement: .chromaLeading) {
@@ -35,6 +40,18 @@ struct FeedsListView: View {
                 ToolbarItemGroup(placement: .chromaTrailing) {
                     AppearanceMenuButton()
                     Menu {
+                        Button { manageGroupTarget = .createNew } label: {
+                            Label("New Feed Group…", systemImage: "folder.badge.plus")
+                        }
+                        Button {
+                            withAnimation(.snappy(duration: 0.2)) {
+                                isEditingFeeds.toggle()
+                            }
+                        } label: {
+                            Label(isEditingFeeds ? "Done Managing Feeds" : "Manage & Delete Feeds",
+                                  systemImage: isEditingFeeds ? "checkmark.circle" : "trash")
+                        }
+                        Divider()
                         Button { Task { await sync.refreshAll(feeds: feeds, in: modelContext) } } label: {
                             Label("Refresh All Feeds", systemImage: "arrow.clockwise")
                         }
@@ -57,6 +74,7 @@ struct FeedsListView: View {
                 }
             }
             .sheet(isPresented: $showAdd) { AddFeedSheet() }
+            .sheet(item: $manageGroupTarget) { ManageGroupSheet(target: $0) }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.xml, .plainText, .data]) { result in
                 Task { await importOPML(result) }
             }
@@ -65,6 +83,13 @@ struct FeedsListView: View {
             .alert("ChromaRSS", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: { Text(message ?? "") }
+            .onAppear {
+                guard !hasAppliedLaunchArgs else { return }
+                hasAppliedLaunchArgs = true
+                if let launchGroup = AppSettings.launchValue("--sim-group") {
+                    selectedGroup = launchGroup
+                }
+            }
         }
     }
 
@@ -176,28 +201,85 @@ struct FeedsListView: View {
     }
 
     private var subscriptionsSection: some View {
-        let groups = Dictionary(grouping: feeds) { ($0.folderName?.nilIfEmpty) ?? "Subscriptions" }
-        let sortedFolders = groups.keys.sorted()
+        let groups = Dictionary(grouping: feeds) { FeedGrouping.folderName(for: $0) }
+        let allFolders = groups.keys.sorted()
+        let visibleFolders: [String] = if let selectedGroup, allFolders.contains(selectedGroup) {
+            [selectedGroup]
+        } else {
+            allFolders
+        }
 
         return VStack(alignment: .leading, spacing: ChromaSpacing.m) {
-            HStack {
+            HStack(spacing: ChromaSpacing.s) {
                 Text("Subscriptions")
                     .font(.headline)
                 Spacer()
                 Button {
-                    showAdd = true
+                    manageGroupTarget = .createNew
                 } label: {
-                    Label("Add Feed", systemImage: "plus.circle.fill")
-                        .font(.subheadline.weight(.semibold))
+                    Label("New Group", systemImage: "folder.badge.plus")
+                        .font(.caption.weight(.semibold))
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(ChromaPalette.unreadIndigo)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button {
+                    withAnimation(.snappy(duration: 0.2)) {
+                        isEditingFeeds.toggle()
+                    }
+                } label: {
+                    Label(isEditingFeeds ? "Done" : "Edit",
+                          systemImage: isEditingFeeds ? "checkmark.circle.fill" : "slider.horizontal.3")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .tint(isEditingFeeds ? ChromaPalette.coral : accent.color)
             }
 
-            ForEach(sortedFolders, id: \.self) { folder in
+            // Group switcher bar so selecting a group displays only that group's feeds
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: ChromaSpacing.xs) {
+                    Button {
+                        withAnimation(.snappy(duration: 0.2)) {
+                            selectedGroup = nil
+                        }
+                    } label: {
+                        Text("All Groups (\(feeds.count))")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .chromaPillSurface(theme: theme, isSelected: selectedGroup == nil)
+                    }
+                    .buttonStyle(.plain)
+
+                    ForEach(allFolders, id: \.self) { folder in
+                        let isSelected = selectedGroup == folder
+                        let count = (groups[folder] ?? []).count
+                        Button {
+                            withAnimation(.snappy(duration: 0.2)) {
+                                selectedGroup = isSelected ? nil : folder
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "folder.fill")
+                                    .font(.caption2)
+                                Text("\(folder) (\(count))")
+                            }
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .chromaPillSurface(theme: theme, isSelected: isSelected)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            ForEach(visibleFolders, id: \.self) { folder in
                 let folderFeeds = groups[folder] ?? []
                 let folderUnread = folderFeeds.reduce(0) { $0 + $1.unreadCount }
-                let isCollapsed = collapsedFolders.contains(folder)
+                let isCollapsed = collapsedFolders.contains(folder) && selectedGroup == nil
 
                 VStack(spacing: 0) {
                     HStack(spacing: ChromaSpacing.xs) {
@@ -212,7 +294,7 @@ struct FeedsListView: View {
                                     .foregroundStyle(.secondary)
                                     .frame(width: 16)
                                 Image(systemName: "folder.fill")
-                                    .foregroundStyle(ChromaPalette.unreadIndigo)
+                                    .foregroundStyle(accent.color)
                                 Text(folder)
                                     .font(.headline)
                                     .foregroundStyle(.primary)
@@ -222,22 +304,34 @@ struct FeedsListView: View {
 
                         Spacer()
 
+                        Button {
+                            manageGroupTarget = .editGroup(folder)
+                        } label: {
+                            Image(systemName: "slider.horizontal.3")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(6)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Edit Group \(folder)")
+
                         NavigationLink {
                             ArticleListView(scope: .folder(folder), title: folder)
                         } label: {
                             HStack(spacing: 4) {
+                                Text("Read")
+                                    .font(.caption.weight(.semibold))
                                 if folderUnread > 0 {
                                     Text("\(folderUnread)")
                                         .font(.caption.bold())
-                                        .foregroundStyle(ChromaPalette.unreadIndigo)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 3)
-                                        .background(ChromaPalette.unreadIndigo.opacity(0.14), in: Capsule())
                                 }
-                                Image(systemName: "chevron.forward.circle")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.tertiary)
+                                Image(systemName: "chevron.forward")
+                                    .font(.caption2.bold())
                             }
+                            .foregroundStyle(accent.color)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(accent.color.opacity(0.14), in: Capsule())
                         }
                         .buttonStyle(.plain)
                     }
@@ -247,23 +341,7 @@ struct FeedsListView: View {
                     if !isCollapsed {
                         Divider()
                         ForEach(Array(folderFeeds.enumerated()), id: \.element.id) { index, feed in
-                            NavigationLink {
-                                ArticleListView(scope: .feed(feed.feedURL), title: feed.title)
-                            } label: {
-                                feedRow(feed)
-                            }
-                            .buttonStyle(.plain)
-                            .contextMenu {
-                                Button {
-                                    feed.preferExtensionBrowser.toggle()
-                                } label: {
-                                    Label(feed.preferExtensionBrowser ? "Open in Reader Instead" : "Open in Extension Browser",
-                                          systemImage: feed.preferExtensionBrowser ? "doc.text" : "puzzlepiece.extension")
-                                }
-                                Button(role: .destructive) { modelContext.delete(feed) } label: {
-                                    Label("Unsubscribe", systemImage: "trash")
-                                }
-                            }
+                            feedRowContainer(feed, existingFolders: FeedGrouping.existingFolderNames(from: feeds))
                             if index < folderFeeds.count - 1 {
                                 Divider().padding(.leading, 56)
                             }
@@ -271,6 +349,116 @@ struct FeedsListView: View {
                     }
                 }
                 .chromaCardSurface(theme: theme, cornerRadius: ChromaRadius.l)
+            }
+        }
+    }
+
+    private func feedRowContainer(_ feed: Feed, existingFolders: [String]) -> some View {
+        HStack(spacing: 0) {
+            if isEditingFeeds {
+                Button(role: .destructive) {
+                    deleteFeed(feed)
+                } label: {
+                    Image(systemName: "minus.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(ChromaPalette.coral)
+                        .frame(width: 40, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+                .padding(.leading, ChromaSpacing.xs)
+                .accessibilityLabel("Delete \(feed.title)")
+                .transition(.move(edge: .leading).combined(with: .opacity))
+            }
+
+            NavigationLink {
+                ArticleListView(scope: .feed(feed.feedURL), title: feed.title)
+            } label: {
+                feedRow(feed)
+            }
+            .buttonStyle(.plain)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Menu {
+                feedActionsMenu(feed, existingFolders: existingFolders)
+            } label: {
+                Image(systemName: "ellipsis.circle.fill")
+                    .font(.body)
+                    .symbolRenderingMode(.hierarchical)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 34, height: 34)
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .padding(.trailing, ChromaSpacing.s)
+            .accessibilityLabel("Manage \(feed.title)")
+        }
+        .contextMenu {
+            feedActionsMenu(feed, existingFolders: existingFolders)
+        }
+    }
+
+    @ViewBuilder
+    private func feedActionsMenu(_ feed: Feed, existingFolders: [String]) -> some View {
+        Menu("Move to Group", systemImage: "folder") {
+            ForEach(existingFolders, id: \.self) { folder in
+                Button {
+                    feed.folderName = folder
+                    try? modelContext.save()
+                } label: {
+                    if feed.folderName?.nilIfEmpty == folder {
+                        Label(folder, systemImage: "checkmark")
+                    } else {
+                        Text(folder)
+                    }
+                }
+            }
+            Divider()
+            Button {
+                feed.folderName = nil
+                try? modelContext.save()
+            } label: {
+                if feed.folderName?.nilIfEmpty == nil {
+                    Label("Ungrouped", systemImage: "checkmark")
+                } else {
+                    Text("Ungrouped")
+                }
+            }
+            Button {
+                manageGroupTarget = .createNew
+            } label: {
+                Label("New Group…", systemImage: "folder.badge.plus")
+            }
+        }
+        Button {
+            feed.preferExtensionBrowser.toggle()
+            try? modelContext.save()
+        } label: {
+            Label(feed.preferExtensionBrowser ? "Open in Reader Instead" : "Open in Extension Browser",
+                  systemImage: feed.preferExtensionBrowser ? "doc.text" : "puzzlepiece.extension")
+        }
+        Button {
+            Task { try? await sync.refresh(feed: feed, in: modelContext) }
+        } label: {
+            Label("Refresh Feed", systemImage: "arrow.clockwise")
+        }
+        Divider()
+        Button(role: .destructive) {
+            deleteFeed(feed)
+        } label: {
+            Label("Delete Feed", systemImage: "trash")
+        }
+    }
+
+    private func deleteFeed(_ feed: Feed) {
+        withAnimation(.snappy(duration: 0.2)) {
+            modelContext.delete(feed)
+            try? modelContext.save()
+            if let group = selectedGroup,
+               !feeds.contains(where: { $0.feedURL != feed.feedURL && FeedGrouping.folderName(for: $0) == group }) {
+                selectedGroup = nil
             }
         }
     }
@@ -297,10 +485,11 @@ struct FeedsListView: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(theme.elevatedColor, in: Capsule())
+                    .background(theme.elevatedColor.opacity(0.85), in: Capsule())
             }
         }
-        .padding(.horizontal, ChromaSpacing.m)
+        .padding(.leading, isEditingFeeds ? ChromaSpacing.xs : ChromaSpacing.m)
+        .padding(.trailing, ChromaSpacing.xs)
         .padding(.vertical, ChromaSpacing.s)
         .contentShape(Rectangle())
     }

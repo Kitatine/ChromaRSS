@@ -76,18 +76,8 @@ struct MagazineArticleRow: View {
             }
         }
         .padding(ChromaSpacing.m)
-        .background(cardBackground, in: RoundedRectangle(cornerRadius: ChromaRadius.l))
-        .overlay(
-            RoundedRectangle(cornerRadius: ChromaRadius.l)
-                .strokeBorder(isSelected ? ChromaPalette.unreadIndigo.opacity(0.65) : theme.borderColor,
-                              lineWidth: isSelected ? 1.5 : 1)
-        )
-        .shadow(color: Color.black.opacity(theme == .dark ? 0.22 : 0.04), radius: 6, y: 2)
+        .chromaCardSurface(theme: theme, cornerRadius: ChromaRadius.l, isSelected: isSelected)
         .contentShape(Rectangle())
-    }
-
-    private var cardBackground: Color {
-        isSelected ? ChromaPalette.unreadIndigo.opacity(0.08) : theme.surfaceColor
     }
 
     private var articleExcerpt: String? {
@@ -105,6 +95,7 @@ struct HeroCardArticleView: View {
 
     @Environment(\.chromaTheme) private var theme
     @Environment(\.chromaHeadlineDesign) private var headlineDesign
+    @Environment(\.chromaAccent) private var accent
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -155,7 +146,7 @@ struct HeroCardArticleView: View {
                     onOpen?()
                 } label: {
                     Label("Open + Plugins", systemImage: "puzzlepiece.extension")
-                        .foregroundStyle(ChromaPalette.unreadIndigo)
+                        .foregroundStyle(accent.color)
                 }
             }
             .font(.caption.weight(.medium))
@@ -163,14 +154,7 @@ struct HeroCardArticleView: View {
             .padding(.horizontal, ChromaSpacing.m)
             .padding(.vertical, ChromaSpacing.s)
         }
-        .background(isSelected ? ChromaPalette.unreadIndigo.opacity(0.08) : theme.surfaceColor,
-                    in: RoundedRectangle(cornerRadius: ChromaRadius.xl))
-        .overlay(
-            RoundedRectangle(cornerRadius: ChromaRadius.xl)
-                .strokeBorder(isSelected ? ChromaPalette.unreadIndigo.opacity(0.65) : theme.borderColor,
-                              lineWidth: isSelected ? 1.5 : 1)
-        )
-        .shadow(color: Color.black.opacity(theme == .dark ? 0.28 : 0.055), radius: 10, y: 4)
+        .chromaCardSurface(theme: theme, cornerRadius: ChromaRadius.xl, isSelected: isSelected)
         .contentShape(Rectangle())
     }
 
@@ -216,11 +200,12 @@ struct CompactArticleRow: View {
 
     @Environment(\.chromaTheme) private var theme
     @Environment(\.chromaHeadlineDesign) private var headlineDesign
+    @Environment(\.chromaAccent) private var accent
 
     var body: some View {
         HStack(spacing: ChromaSpacing.s) {
             Circle()
-                .fill(article.isRead ? Color.clear : ChromaPalette.unreadIndigo)
+                .fill(article.isRead ? Color.clear : accent.color)
                 .frame(width: 8, height: 8)
                 .accessibilityHidden(true)
 
@@ -256,24 +241,20 @@ struct CompactArticleRow: View {
         }
         .padding(.horizontal, ChromaSpacing.m)
         .padding(.vertical, ChromaSpacing.s)
-        .background(isSelected ? ChromaPalette.unreadIndigo.opacity(0.08) : theme.surfaceColor,
-                    in: RoundedRectangle(cornerRadius: ChromaRadius.m))
-        .overlay(
-            RoundedRectangle(cornerRadius: ChromaRadius.m)
-                .strokeBorder(isSelected ? ChromaPalette.unreadIndigo.opacity(0.6) : theme.borderColor, lineWidth: 1)
-        )
+        .chromaCardSurface(theme: theme, cornerRadius: ChromaRadius.m, isSelected: isSelected)
         .contentShape(Rectangle())
     }
 }
 
 private struct ArticleSourceLine: View {
     let article: Article
+    @Environment(\.chromaAccent) private var accent
 
     var body: some View {
         HStack(spacing: 6) {
             if !article.isRead {
                 Circle()
-                    .fill(ChromaPalette.unreadIndigo)
+                    .fill(accent.color)
                     .frame(width: 7, height: 7)
                     .accessibilityHidden(true)
             }

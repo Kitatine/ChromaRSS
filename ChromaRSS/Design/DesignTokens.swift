@@ -139,6 +139,78 @@ enum HeadlineDesign: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+enum SurfaceStyle: String, CaseIterable, Identifiable, Sendable {
+    case liquidGlass
+    case frostedGlass
+    case solid
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .liquidGlass: "Liquid Glass"
+        case .frostedGlass: "Frosted Glass"
+        case .solid: "Classic Solid"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .liquidGlass: "Refractive translucent glass"
+        case .frostedGlass: "Soft matte blur"
+        case .solid: "Opaque editorial cards"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .liquidGlass: "sparkles"
+        case .frostedGlass: "rectangle.portrait.on.rectangle.portrait.angled"
+        case .solid: "square.fill"
+        }
+    }
+}
+
+enum AccentStyle: String, CaseIterable, Identifiable, Sendable {
+    case indigo
+    case ocean
+    case emerald
+    case coral
+    case plum
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .indigo: "Indigo"
+        case .ocean: "Ocean"
+        case .emerald: "Emerald"
+        case .coral: "Coral"
+        case .plum: "Plum"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .indigo: ChromaPalette.unreadIndigo
+        case .ocean: ChromaPalette.teal
+        case .emerald: ChromaPalette.emerald
+        case .coral: ChromaPalette.coral
+        case .plum: ChromaPalette.plum
+        }
+    }
+
+    var secondaryColor: Color {
+        switch self {
+        case .indigo: Color(red: 0.38, green: 0.54, blue: 0.98)
+        case .ocean: Color(red: 0.16, green: 0.75, blue: 0.84)
+        case .emerald: Color(red: 0.24, green: 0.80, blue: 0.58)
+        case .coral: Color(red: 0.96, green: 0.53, blue: 0.32)
+        case .plum: Color(red: 0.72, green: 0.44, blue: 0.94)
+        }
+    }
+}
+
 enum ChromaPalette {
     static let unreadIndigo = Color(red: 0.231, green: 0.357, blue: 0.859)
     static let starAmber = Color(red: 0.945, green: 0.616, blue: 0.118)
@@ -202,15 +274,209 @@ enum ChromaPalette {
 extension EnvironmentValues {
     @Entry var chromaTheme: ReaderTheme = .system
     @Entry var chromaHeadlineDesign: HeadlineDesign = .serif
+    @Entry var chromaSurfaceStyle: SurfaceStyle = .liquidGlass
+    @Entry var chromaAccent: AccentStyle = .indigo
+}
+
+struct ChromaCanvasBackground: View {
+    @Environment(\.chromaTheme) private var theme
+    @Environment(\.chromaSurfaceStyle) private var surfaceStyle
+    @Environment(\.chromaAccent) private var accent
+    @Environment(\.colorScheme) private var systemColorScheme
+
+    private var isDark: Bool {
+        theme == .dark || (theme == .system && systemColorScheme == .dark)
+    }
+
+    var body: some View {
+        ZStack {
+            theme.canvasColor
+            if surfaceStyle != .solid {
+                let primaryOpacity = surfaceStyle == .liquidGlass ? (isDark ? 0.30 : 0.22) : (isDark ? 0.18 : 0.12)
+                let secondaryOpacity = surfaceStyle == .liquidGlass ? (isDark ? 0.24 : 0.18) : (isDark ? 0.14 : 0.10)
+                GeometryReader { proxy in
+                    let w = max(proxy.size.width, 320)
+                    let h = max(proxy.size.height, 480)
+                    ZStack {
+                        Circle()
+                            .fill(accent.color.opacity(primaryOpacity))
+                            .frame(width: w * 0.85, height: w * 0.85)
+                            .blur(radius: 75)
+                            .position(x: w * 0.15, y: h * 0.12)
+
+                        Circle()
+                            .fill(accent.secondaryColor.opacity(secondaryOpacity))
+                            .frame(width: w * 0.78, height: w * 0.78)
+                            .blur(radius: 80)
+                            .position(x: w * 0.88, y: h * 0.38)
+
+                        Circle()
+                            .fill(ChromaPalette.plum.opacity(secondaryOpacity * 0.85))
+                            .frame(width: w * 0.72, height: w * 0.72)
+                            .blur(radius: 85)
+                            .position(x: w * 0.28, y: h * 0.84)
+                    }
+                }
+                .allowsHitTesting(false)
+            }
+        }
+        .ignoresSafeArea()
+    }
+}
+
+private struct ChromaCardSurfaceModifier: ViewModifier {
+    let theme: ReaderTheme
+    let cornerRadius: CGFloat
+    let isSelected: Bool
+
+    @Environment(\.chromaSurfaceStyle) private var surfaceStyle
+    @Environment(\.chromaAccent) private var accent
+    @Environment(\.colorScheme) private var systemColorScheme
+
+    private var isDark: Bool {
+        theme == .dark || (theme == .system && systemColorScheme == .dark)
+    }
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius)
+        switch surfaceStyle {
+        case .solid:
+            content
+                .background(isSelected ? accent.color.opacity(0.10) : theme.surfaceColor, in: shape)
+                .overlay(
+                    shape.strokeBorder(isSelected ? accent.color.opacity(0.65) : theme.borderColor,
+                                       lineWidth: isSelected ? 1.5 : 1)
+                )
+                .shadow(color: Color.black.opacity(isDark ? 0.25 : 0.045), radius: 8, y: 3)
+
+        case .frostedGlass:
+            content
+                .background(.regularMaterial, in: shape)
+                .background(
+                    (isSelected ? accent.color.opacity(0.12) : theme.surfaceColor.opacity(isDark ? 0.24 : 0.32)),
+                    in: shape
+                )
+                .overlay(
+                    shape.strokeBorder(
+                        isSelected
+                            ? AnyShapeStyle(accent.color.opacity(0.75))
+                            : AnyShapeStyle(
+                                LinearGradient(
+                                    colors: [
+                                        Color.white.opacity(isDark ? 0.28 : 0.65),
+                                        Color.white.opacity(isDark ? 0.06 : 0.16)
+                                    ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            ),
+                        lineWidth: isSelected ? 1.5 : 1
+                    )
+                )
+                .shadow(color: Color.black.opacity(isDark ? 0.30 : 0.06), radius: 10, y: 4)
+
+        case .liquidGlass:
+            content
+                .background(.ultraThinMaterial, in: shape)
+                .overlay {
+                    shape.fill(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(isDark ? 0.11 : 0.42),
+                                (isSelected ? accent.color.opacity(0.16) : accent.color.opacity(0.05)),
+                                Color.clear
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .allowsHitTesting(false)
+                }
+                .overlay(
+                    shape.strokeBorder(
+                        isSelected
+                            ? AnyShapeStyle(accent.color.opacity(0.85))
+                            : AnyShapeStyle(
+                                LinearGradient(
+                                    colors: [
+                                        Color.white.opacity(isDark ? 0.48 : 0.88),
+                                        accent.color.opacity(0.32),
+                                        Color.white.opacity(isDark ? 0.12 : 0.28)
+                                    ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            ),
+                        lineWidth: isSelected ? 1.6 : 1.2
+                    )
+                )
+                .shadow(color: Color.black.opacity(isDark ? 0.36 : 0.08), radius: 14, y: 6)
+        }
+    }
+}
+
+private struct ChromaPillSurfaceModifier: ViewModifier {
+    let theme: ReaderTheme
+    let isSelected: Bool
+
+    @Environment(\.chromaSurfaceStyle) private var surfaceStyle
+    @Environment(\.chromaAccent) private var accent
+    @Environment(\.colorScheme) private var systemColorScheme
+
+    private var isDark: Bool {
+        theme == .dark || (theme == .system && systemColorScheme == .dark)
+    }
+
+    func body(content: Content) -> some View {
+        if isSelected {
+            content
+                .foregroundStyle(.white)
+                .background(accent.color.gradient, in: Capsule())
+                .overlay(
+                    Capsule()
+                        .strokeBorder(Color.white.opacity(surfaceStyle == .solid ? 0 : 0.32), lineWidth: 1)
+                )
+                .shadow(color: accent.color.opacity(surfaceStyle == .solid ? 0.18 : 0.32), radius: 6, y: 2)
+        } else if surfaceStyle == .solid {
+            content
+                .foregroundStyle(.primary)
+                .background(theme.surfaceColor, in: Capsule())
+                .overlay(
+                    Capsule()
+                        .strokeBorder(theme.borderColor, lineWidth: 1)
+                )
+        } else {
+            content
+                .foregroundStyle(.primary)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(
+                    Capsule()
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [
+                                    Color.white.opacity(isDark ? 0.36 : 0.78),
+                                    Color.white.opacity(isDark ? 0.08 : 0.20)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 1
+                        )
+                )
+        }
+    }
 }
 
 extension View {
-    func chromaCardSurface(theme: ReaderTheme, cornerRadius: CGFloat = ChromaRadius.l) -> some View {
-        background(theme.surfaceColor, in: RoundedRectangle(cornerRadius: cornerRadius))
-            .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius)
-                    .strokeBorder(theme.borderColor, lineWidth: 1)
-            )
-            .shadow(color: Color.black.opacity(theme == .dark ? 0.25 : 0.045), radius: 8, y: 3)
+    func chromaCanvasBackground() -> some View {
+        background { ChromaCanvasBackground() }
+    }
+
+    func chromaCardSurface(theme: ReaderTheme, cornerRadius: CGFloat = ChromaRadius.l, isSelected: Bool = false) -> some View {
+        modifier(ChromaCardSurfaceModifier(theme: theme, cornerRadius: cornerRadius, isSelected: isSelected))
+    }
+
+    func chromaPillSurface(theme: ReaderTheme, isSelected: Bool) -> some View {
+        modifier(ChromaPillSurfaceModifier(theme: theme, isSelected: isSelected))
     }
 }

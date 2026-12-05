@@ -41,7 +41,7 @@ struct AddFeedSheet: View {
                 }
                 .padding(ChromaSpacing.m)
             }
-            .background(theme.canvasColor.ignoresSafeArea())
+            .chromaCanvasBackground()
             .navigationTitle("Add Feed")
             .chromaInlineTitle()
             .toolbar {

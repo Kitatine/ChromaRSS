@@ -55,6 +55,9 @@ struct ChromaRSSApp: App {
             .environment(syncService)
             .environment(\.chromaTheme, settings.readerTheme)
             .environment(\.chromaHeadlineDesign, settings.headlineDesign)
+            .environment(\.chromaSurfaceStyle, settings.surfaceStyle)
+            .environment(\.chromaAccent, settings.accentStyle)
+            .tint(settings.accentStyle.color)
         }
         .modelContainer(container)
     }

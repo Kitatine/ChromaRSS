@@ -12,6 +12,8 @@ final class AppSettings {
         static let streamLayout = "streamLayoutMode"
         static let readerTheme = "readerTheme"
         static let headlineDesign = "headlineDesign"
+        static let surfaceStyle = "surfaceStyle"
+        static let accentStyle = "accentStyle"
     }
 
     var defaultOpenInExtensionBrowser: Bool {
@@ -35,6 +37,12 @@ final class AppSettings {
     var headlineDesign: HeadlineDesign {
         didSet { UserDefaults.standard.set(headlineDesign.rawValue, forKey: Key.headlineDesign) }
     }
+    var surfaceStyle: SurfaceStyle {
+        didSet { UserDefaults.standard.set(surfaceStyle.rawValue, forKey: Key.surfaceStyle) }
+    }
+    var accentStyle: AccentStyle {
+        didSet { UserDefaults.standard.set(accentStyle.rawValue, forKey: Key.accentStyle) }
+    }
 
     init() {
         let d = UserDefaults.standard
@@ -45,7 +53,9 @@ final class AppSettings {
             Key.seededFeeds: false,
             Key.streamLayout: StreamLayoutMode.magazine.rawValue,
             Key.readerTheme: ReaderTheme.system.rawValue,
-            Key.headlineDesign: HeadlineDesign.serif.rawValue
+            Key.headlineDesign: HeadlineDesign.serif.rawValue,
+            Key.surfaceStyle: SurfaceStyle.liquidGlass.rawValue,
+            Key.accentStyle: AccentStyle.indigo.rawValue
         ])
         defaultOpenInExtensionBrowser = d.bool(forKey: Key.openInExtension)
         autoGrantExtensionPermissions = d.bool(forKey: Key.autoGrant)
@@ -54,5 +64,26 @@ final class AppSettings {
         streamLayout = StreamLayoutMode(rawValue: d.string(forKey: Key.streamLayout) ?? "") ?? .magazine
         readerTheme = ReaderTheme(rawValue: d.string(forKey: Key.readerTheme) ?? "") ?? .system
         headlineDesign = HeadlineDesign(rawValue: d.string(forKey: Key.headlineDesign) ?? "") ?? .serif
+        surfaceStyle = SurfaceStyle(rawValue: d.string(forKey: Key.surfaceStyle) ?? "") ?? .liquidGlass
+        accentStyle = AccentStyle(rawValue: d.string(forKey: Key.accentStyle) ?? "") ?? .indigo
+
+        let args = CommandLine.arguments
+        if let raw = Self.launchValue("--sim-surface", in: args), let override = SurfaceStyle(rawValue: raw) {
+            surfaceStyle = override
+        }
+        if let raw = Self.launchValue("--sim-theme", in: args), let override = ReaderTheme(rawValue: raw) {
+            readerTheme = override
+        }
+        if let raw = Self.launchValue("--sim-accent", in: args), let override = AccentStyle(rawValue: raw) {
+            accentStyle = override
+        }
+        if let raw = Self.launchValue("--sim-layout", in: args), let override = StreamLayoutMode(rawValue: raw) {
+            streamLayout = override
+        }
+    }
+
+    static func launchValue(_ flag: String, in args: [String] = CommandLine.arguments) -> String? {
+        guard let idx = args.firstIndex(of: flag), idx + 1 < args.count else { return nil }
+        return args[idx + 1]
     }
 }

@@ -43,7 +43,7 @@ struct ExtensionManagerView: View {
                 .frame(maxWidth: 720)
                 .frame(maxWidth: .infinity)
             }
-            .background(theme.canvasColor.ignoresSafeArea())
+            .chromaCanvasBackground()
             .navigationTitle("Chrome Plugins")
             .toolbar {
                 ToolbarItem(placement: .chromaTrailing) {
