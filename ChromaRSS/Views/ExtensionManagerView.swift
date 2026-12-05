@@ -157,7 +157,7 @@ struct ExtensionCardRow: View {
             HStack(spacing: ChromaSpacing.xs) {
                 if let ctx, ctx.webExtension.hasOptionsPage {
                     Button { manager.openOptions(for: record.id) } label: {
-                        Label("Options", systemImage: "slider.horizontal.3")
+                        Label("Settings & Account", systemImage: "person.crop.circle.badge.checkmark")
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)

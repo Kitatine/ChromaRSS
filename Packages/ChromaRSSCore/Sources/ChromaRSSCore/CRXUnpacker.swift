@@ -199,6 +199,55 @@ public enum ManifestNormalizer {
             manifest["background"] = bg
             patched = true
         }
+
+        let unsupportedPerms: Set<String> = [
+            "webRequest", "webRequestBlocking", "offscreen", "sidePanel",
+            "tabCapture", "desktopCapture", "debugger", "gcm"
+        ]
+        for key in ["permissions", "optional_permissions"] {
+            if let perms = manifest[key] as? [String] {
+                let filtered = perms.filter { !unsupportedPerms.contains($0) }
+                if filtered.count != perms.count {
+                    manifest[key] = filtered
+                    patched = true
+                }
+            }
+        }
+
+        if var warList = manifest["web_accessible_resources"] as? [[String: Any]] {
+            var warChanged = false
+            for idx in warList.indices {
+                if let matches = warList[idx]["matches"] as? [String] {
+                    let filtered = matches.filter { !$0.lowercased().hasPrefix("file:") }
+                    if filtered.count != matches.count {
+                        warList[idx]["matches"] = filtered.isEmpty ? ["<all_urls>"] : filtered
+                        warChanged = true
+                    }
+                }
+            }
+            if warChanged {
+                manifest["web_accessible_resources"] = warList
+                patched = true
+            }
+        }
+
+        if var scripts = manifest["content_scripts"] as? [[String: Any]] {
+            var scriptsChanged = false
+            for idx in scripts.indices {
+                if let matches = scripts[idx]["matches"] as? [String] {
+                    let filtered = matches.filter { !$0.lowercased().hasPrefix("file:") }
+                    if filtered.count != matches.count {
+                        scripts[idx]["matches"] = filtered.isEmpty ? ["<all_urls>"] : filtered
+                        scriptsChanged = true
+                    }
+                }
+            }
+            if scriptsChanged {
+                manifest["content_scripts"] = scripts
+                patched = true
+            }
+        }
+
         if patched {
             let out = try JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .withoutEscapingSlashes])
             try out.write(to: manifestURL)

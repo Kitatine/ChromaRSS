@@ -318,6 +318,37 @@ final class PackageTests: XCTestCase {
         XCTAssertThrowsError(try ManifestNormalizer.prepareExtensionDirectory(at: dir))
     }
 
+    func testMV3WebAccessibleResourcesAndPermissionsNormalization() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let manifest = """
+        {
+          "name": "Immersive Test",
+          "version": "1.0.0",
+          "manifest_version": 3,
+          "permissions": ["storage", "activeTab", "webRequest", "offscreen", "sidePanel"],
+          "web_accessible_resources": [
+            {"resources": ["content_main.js"], "matches": ["<all_urls>", "file:///*", "*://*/*"]}
+          ],
+          "content_scripts": [
+            {"matches": ["<all_urls>", "file:///*"], "js": ["content_guard.js"]}
+          ]
+        }
+        """
+        let manifestURL = dir.appendingPathComponent("manifest.json")
+        try manifest.write(to: manifestURL, atomically: true, encoding: .utf8)
+
+        let info = try ManifestNormalizer.prepareExtensionDirectory(at: dir)
+        XCTAssertTrue(info.wasPatchedForiOS)
+        let data = try Data(contentsOf: manifestURL)
+        let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(obj["permissions"] as? [String], ["storage", "activeTab"])
+        let war = try XCTUnwrap((obj["web_accessible_resources"] as? [[String: Any]])?.first)
+        XCTAssertEqual(war["matches"] as? [String], ["<all_urls>", "*://*/*"])
+        let cs = try XCTUnwrap((obj["content_scripts"] as? [[String: Any]])?.first)
+        XCTAssertEqual(cs["matches"] as? [String], ["<all_urls>"])
+    }
+
     func testChromeWebStoreURL() {
         let id = "bpoadfkcbjbfhfodiogcnhhhpibjhbnh"
         for input in [id,

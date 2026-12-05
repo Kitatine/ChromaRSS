@@ -5,6 +5,7 @@ import ChromaRSSCore
 struct ExtensionBrowserView: View {
     let target: BrowserTarget
     var isEmbedded: Bool = false
+    var existingSession: BrowserSession? = nil
 
     @Environment(ExtensionManager.self) private var manager
     @Environment(\.chromaTheme) private var theme
@@ -26,9 +27,13 @@ struct ExtensionBrowserView: View {
         }
         .onAppear {
             guard session == nil else { return }
-            let s = BrowserSession(manager: manager)
-            session = s
-            s.start(initialURL: target.url)
+            if let existingSession {
+                session = existingSession
+            } else {
+                let s = BrowserSession(manager: manager)
+                session = s
+                s.start(initialURL: target.url)
+            }
         }
         .onChange(of: target.url) { _, newURL in
             showReaderMode = false
@@ -204,6 +209,46 @@ struct ExtensionBrowserView: View {
             .padding(.horizontal, ChromaSpacing.m)
             .padding(.vertical, ChromaSpacing.xs)
 
+            if session.tabs.count > 1 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: ChromaSpacing.xs) {
+                        ForEach(session.tabs) { t in
+                            let isActive = t.id == session.activeTabID
+                            HStack(spacing: 4) {
+                                Button {
+                                    session.select(t)
+                                } label: {
+                                    Text(t.title.isEmpty ? (t.url?.host ?? "Tab") : t.title)
+                                        .font(.caption.weight(isActive ? .semibold : .regular))
+                                        .lineLimit(1)
+                                        .frame(maxWidth: 160, alignment: .leading)
+                                }
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    session.close(t)
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.caption2.bold())
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Close Tab")
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(isActive ? ChromaPalette.unreadIndigo.opacity(0.16) : theme.elevatedColor, in: Capsule())
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(isActive ? ChromaPalette.unreadIndigo.opacity(0.45) : theme.borderColor, lineWidth: 1)
+                            )
+                        }
+                    }
+                    .padding(.horizontal, ChromaSpacing.m)
+                    .padding(.bottom, ChromaSpacing.xs)
+                }
+            }
+
             if let tab, tab.isLoading {
                 ProgressView(value: tab.progress)
                     .progressViewStyle(.linear)
@@ -233,6 +278,21 @@ struct ExtensionBrowserView: View {
                 HStack(spacing: ChromaSpacing.s) {
                     ForEach(manager.enabledRecords) { record in
                         extensionButton(record, tab)
+                        if let cmd = manager.translateCommand(for: record.id) {
+                            Button {
+                                manager.performCommand(cmd, for: record.id, in: tab)
+                            } label: {
+                                Label("Translate", systemImage: "character.bubble.fill")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 4)
+                                    .background(ChromaPalette.unreadIndigo, in: Capsule())
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Translate page with \(record.name)")
+                        }
                     }
                     if manager.enabledRecords.isEmpty {
                         Label("No Plugins", systemImage: "puzzlepiece.extension")
@@ -325,7 +385,7 @@ struct ExtensionBrowserView: View {
         .accessibilityLabel(badge.isEmpty ? record.name : "\(record.name), \(badge)")
         .contextMenu {
             Text(record.name)
-            Button { manager.openOptions(for: record.id) } label: { Label("Extension Options", systemImage: "slider.horizontal.3") }
+            Button { manager.openOptions(for: record.id) } label: { Label("Sign In / Options", systemImage: "slider.horizontal.3") }
             Button { Task { await manager.reload(id: record.id) } } label: { Label("Reload Extension", systemImage: "arrow.clockwise") }
         }
     }

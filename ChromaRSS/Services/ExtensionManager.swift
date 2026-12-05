@@ -50,6 +50,12 @@ struct OptionsRequest: Identifiable {
     let context: WKWebExtensionContext
 }
 
+struct StandaloneBrowserRequest: Identifiable {
+    let id = UUID()
+    let target: BrowserTarget
+    let session: BrowserSession
+}
+
 @MainActor
 @Observable
 final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
@@ -60,6 +66,10 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
     @ObservationIgnored let controller: WKWebExtensionController
     @ObservationIgnored weak var activeSession: BrowserSession?
     @ObservationIgnored private var didBootstrap = false
+    #if os(iOS)
+    @ObservationIgnored private weak var presentedPopupController: UIViewController?
+    @ObservationIgnored private weak var presentedPopupAction: WKWebExtension.Action?
+    #endif
 
     private(set) var records: [InstalledExtensionRecord] = []
     private(set) var contexts: [String: WKWebExtensionContext] = [:]
@@ -67,6 +77,7 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
     /// Bumped whenever an extension action changes so toolbars refresh.
     private(set) var revision = 0
     var optionsRequest: OptionsRequest?
+    var standaloneBrowser: StandaloneBrowserRequest?
 
     init(settings: AppSettings) {
         self.settings = settings
@@ -111,6 +122,11 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
         if !settings.hasSeededBundledExtension || (!records.contains(where: { $0.isBundled }) && !settings.hasSeededBundledExtension) {
             await seedBundledExtension()
         }
+        if records.contains(where: { !$0.isBundled && $0.isEnabled }),
+           let bundledIdx = records.firstIndex(where: { $0.id == Self.bundledID && $0.isEnabled }) {
+            records[bundledIdx].isEnabled = false
+            saveRegistry()
+        }
         for record in records where record.isEnabled {
             do { try await load(record: record) } catch { loadErrors[record.id] = error.localizedDescription }
         }
@@ -153,13 +169,25 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
     // MARK: Load / unload
 
     private func grantAll(_ ctx: WKWebExtensionContext, _ ext: WKWebExtension) {
+        ctx.hasAccessToPrivateData = true
         for perm in ext.requestedPermissions { ctx.setPermissionStatus(.grantedExplicitly, for: perm) }
+        for perm in ext.optionalPermissions { ctx.setPermissionStatus(.grantedExplicitly, for: perm) }
         for pattern in ext.requestedPermissionMatchPatterns { ctx.setPermissionStatus(.grantedExplicitly, for: pattern) }
+        for pattern in ext.optionalPermissionMatchPatterns { ctx.setPermissionStatus(.grantedExplicitly, for: pattern) }
+        for pattern in ext.allRequestedMatchPatterns { ctx.setPermissionStatus(.grantedExplicitly, for: pattern) }
         ctx.setPermissionStatus(.grantedExplicitly, for: WKWebExtension.MatchPattern.allURLs())
     }
 
     private func load(record: InstalledExtensionRecord) async throws {
-        let ext = try await WKWebExtension(resourceBaseURL: directory(for: record))
+        let dir = directory(for: record)
+        if let info = try? ManifestNormalizer.prepareExtensionDirectory(at: dir),
+           info.wasPatchedForiOS,
+           let idx = records.firstIndex(where: { $0.id == record.id }),
+           !records[idx].wasPatchedForiOS {
+            records[idx].wasPatchedForiOS = true
+            saveRegistry()
+        }
+        let ext = try await WKWebExtension(resourceBaseURL: dir)
         let ctx = WKWebExtensionContext(for: ext)
         // Stable identity: keeps chrome.storage / settings across launches.
         ctx.uniqueIdentifier = record.id
@@ -170,7 +198,7 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
         contexts[record.id] = ctx
         loadErrors[record.id] = nil
         if ext.hasBackgroundContent {
-            Task { try? await ctx.loadBackgroundContent() }
+            try? await ctx.loadBackgroundContent()
         }
         revision += 1
     }
@@ -283,6 +311,9 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
         records.removeAll { $0.id == id }
         records.append(record)
         saveRegistry()
+        if records.contains(where: { $0.id == Self.bundledID && $0.isEnabled }) {
+            await setEnabled(false, for: Self.bundledID)
+        }
         return record
     }
 
@@ -293,12 +324,34 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
         ctx.performAction(for: tab)
     }
 
-    func openOptions(for id: String) {
+    func translateCommand(for id: String) -> WKWebExtension.Command? {
+        guard let commands = contexts[id]?.commands else { return nil }
+        return commands.first(where: { $0.id == "toggleTranslatePage" })
+            ?? commands.first(where: { $0.id.localizedCaseInsensitiveContains("translatepage") })
+    }
+
+    func performCommand(_ command: WKWebExtension.Command, for id: String, in tab: BrowserTabAdapter?) {
         guard let ctx = contexts[id] else { return }
-        if let session = activeSession, let url = ctx.optionsPageURL {
+        if let tab {
+            ctx.userGesturePerformed(in: tab)
+        }
+        ctx.performCommand(command)
+    }
+
+    func openOptions(for id: String) {
+        #if os(iOS)
+        dismissPresentedPopupIfNeeded()
+        #endif
+        guard let ctx = contexts[id], let url = ctx.optionsPageURL else { return }
+        if let session = activeSession {
             session.openTab(url: url, activate: true)
         } else {
-            optionsRequest = OptionsRequest(context: ctx)
+            let session = BrowserSession(manager: self)
+            session.start(initialURL: url)
+            standaloneBrowser = StandaloneBrowserRequest(
+                target: BrowserTarget(url: url, title: ctx.webExtension.displayName ?? "Options", article: nil),
+                session: session
+            )
         }
     }
 
@@ -324,21 +377,74 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
         activeSession?.window
     }
 
+    func webExtensionController(_ controller: WKWebExtensionController, openNewWindowUsing configuration: WKWebExtension.WindowConfiguration,
+                                for extensionContext: WKWebExtensionContext,
+                                completionHandler: @escaping ((any WKWebExtensionWindow)?, (any Error)?) -> Void) {
+        #if os(iOS)
+        dismissPresentedPopupIfNeeded()
+        #endif
+        let urls = configuration.tabURLs
+        if let session = activeSession {
+            if urls.isEmpty {
+                session.openTab(url: URL(string: "about:blank"), activate: configuration.shouldBeFocused)
+            } else {
+                for (index, url) in urls.enumerated() {
+                    session.openTab(url: url, activate: index == 0 && configuration.shouldBeFocused)
+                }
+            }
+            completionHandler(session.window, nil)
+            return
+        }
+        let firstURL = urls.first ?? URL(string: "about:blank")!
+        let session = BrowserSession(manager: self)
+        session.start(initialURL: firstURL)
+        for extraURL in urls.dropFirst() {
+            session.openTab(url: extraURL, activate: false)
+        }
+        standaloneBrowser = StandaloneBrowserRequest(
+            target: BrowserTarget(url: firstURL, title: extensionContext.webExtension.displayName ?? "Browser", article: nil),
+            session: session
+        )
+        completionHandler(session.window, nil)
+    }
+
     func webExtensionController(_ controller: WKWebExtensionController, openNewTabUsing configuration: WKWebExtension.TabConfiguration,
                                 for extensionContext: WKWebExtensionContext,
                                 completionHandler: @escaping ((any WKWebExtensionTab)?, (any Error)?) -> Void) {
-        guard let session = activeSession else {
-            completionHandler(nil, ExtensionInstallError.noActiveBrowser)
+        #if os(iOS)
+        if configuration.shouldBeActive {
+            dismissPresentedPopupIfNeeded()
+        }
+        #endif
+        if let session = activeSession {
+            let tab = session.openTab(url: configuration.url, activate: configuration.shouldBeActive)
+            completionHandler(tab, nil)
             return
         }
-        let tab = session.openTab(url: configuration.url, activate: configuration.shouldBeActive)
-        completionHandler(tab, nil)
+        let url = configuration.url ?? URL(string: "about:blank")!
+        let session = BrowserSession(manager: self)
+        session.start(initialURL: url)
+        standaloneBrowser = StandaloneBrowserRequest(
+            target: BrowserTarget(url: url, title: extensionContext.webExtension.displayName ?? "Browser", article: nil),
+            session: session
+        )
+        completionHandler(session.activeTab, nil)
     }
 
     func webExtensionController(_ controller: WKWebExtensionController, openOptionsPageFor extensionContext: WKWebExtensionContext,
                                 completionHandler: @escaping ((any Error)?) -> Void) {
+        #if os(iOS)
+        dismissPresentedPopupIfNeeded()
+        #endif
         if let session = activeSession, let url = extensionContext.optionsPageURL {
             session.openTab(url: url, activate: true)
+        } else if let url = extensionContext.optionsPageURL {
+            let session = BrowserSession(manager: self)
+            session.start(initialURL: url)
+            standaloneBrowser = StandaloneBrowserRequest(
+                target: BrowserTarget(url: url, title: extensionContext.webExtension.displayName ?? "Options", article: nil),
+                session: session
+            )
         } else {
             optionsRequest = OptionsRequest(context: extensionContext)
         }
@@ -377,6 +483,7 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
     func webExtensionController(_ controller: WKWebExtensionController, presentActionPopup action: WKWebExtension.Action,
                                 for context: WKWebExtensionContext, completionHandler: @escaping ((any Error)?) -> Void) {
         #if os(iOS)
+        dismissPresentedPopupIfNeeded()
         guard let vc = action.popupViewController, let top = Self.topViewController() else {
             completionHandler(nil)
             return
@@ -386,6 +493,8 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
             sheet.detents = [.medium(), .large()]
             sheet.prefersGrabberVisible = true
         }
+        presentedPopupController = vc
+        presentedPopupAction = action
         top.present(vc, animated: true) { completionHandler(nil) }
         #elseif os(macOS)
         if let popover = action.popupPopover,
@@ -399,6 +508,15 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
     }
 
     #if os(iOS)
+    private func dismissPresentedPopupIfNeeded() {
+        presentedPopupAction?.closePopup()
+        if let vc = presentedPopupController, vc.presentingViewController != nil {
+            vc.dismiss(animated: true)
+        }
+        presentedPopupAction = nil
+        presentedPopupController = nil
+    }
+
     static func topViewController() -> UIViewController? {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive } ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first

@@ -55,6 +55,20 @@ final class BrowserTabAdapter: NSObject, WKWebExtensionTab, WKNavigationDelegate
         if let initialURL { webView.load(URLRequest(url: initialURL)) }
     }
 
+    init(session: BrowserSession, popupConfiguration: WKWebViewConfiguration) {
+        self.session = session
+        self.isExtensionPage = false
+        let wv = WKWebView(frame: .zero, configuration: popupConfiguration)
+        wv.allowsBackForwardNavigationGestures = true
+        wv.isInspectable = true
+        #if os(iOS)
+        wv.scrollView.contentInsetAdjustmentBehavior = .automatic
+        #endif
+        self.webView = wv
+        super.init()
+        attach(wv)
+    }
+
     private static func makeWebView(session: BrowserSession, forExtensionURL url: URL?) -> WKWebView {
         let wv = WKWebView(frame: .zero, configuration: session.makeConfiguration(for: url))
         wv.allowsBackForwardNavigationGestures = true
@@ -161,10 +175,21 @@ final class BrowserTabAdapter: NSObject, WKWebExtensionTab, WKNavigationDelegate
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction,
                  windowFeatures: WKWindowFeatures) -> WKWebView? {
-        if let url = navigationAction.request.url, url.absoluteString != "about:blank" {
-            session?.openTab(url: url, activate: true)
+        if isExtensionPage {
+            if let url = navigationAction.request.url, url.absoluteString != "about:blank" {
+                session?.openTab(url: url, activate: true)
+            }
+            return nil
+        }
+        if let session {
+            let popupTab = session.openPopupTab(configuration: configuration)
+            return popupTab.webView
         }
         return nil
+    }
+
+    func webViewDidClose(_ webView: WKWebView) {
+        session?.close(self)
     }
 
     // MARK: WKWebExtensionTab
@@ -180,6 +205,7 @@ final class BrowserTabAdapter: NSObject, WKWebExtensionTab, WKNavigationDelegate
     func url(for context: WKWebExtensionContext) -> URL? { webView.url }
     func isLoadingComplete(for context: WKWebExtensionContext) -> Bool { !webView.isLoading }
     func shouldGrantPermissionsOnUserGesture(for context: WKWebExtensionContext) -> Bool { true }
+    func shouldBypassPermissions(for context: WKWebExtensionContext) -> Bool { true }
 
     func loadURL(_ url: URL, for context: WKWebExtensionContext, completionHandler: @escaping ((any Error)?) -> Void) {
         load(url)
@@ -262,6 +288,15 @@ final class BrowserSession {
         tabs.append(tab)
         manager.controller.didOpenTab(tab)
         if activate || activeTabID == nil { select(tab) }
+        return tab
+    }
+
+    @discardableResult
+    func openPopupTab(configuration: WKWebViewConfiguration) -> BrowserTabAdapter {
+        let tab = BrowserTabAdapter(session: self, popupConfiguration: configuration)
+        tabs.append(tab)
+        manager.controller.didOpenTab(tab)
+        select(tab)
         return tab
     }
 

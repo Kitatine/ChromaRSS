@@ -18,6 +18,9 @@ struct RootTabView: View {
                     .sheet(item: $m.optionsRequest) { request in
                         ExtensionOptionsSheet(extensionContext: request.context)
                     }
+                    .chromaBrowserPresentation(item: $m.standaloneBrowser) { req in
+                        ExtensionBrowserView(target: req.target, existingSession: req.session)
+                    }
             }
             #endif
         }

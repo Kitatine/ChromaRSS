@@ -53,6 +53,9 @@ struct InoreaderWorkspaceView: View {
         .sheet(item: $m.optionsRequest) { request in
             ExtensionOptionsSheet(extensionContext: request.context)
         }
+        .chromaBrowserPresentation(item: $m.standaloneBrowser) { req in
+            ExtensionBrowserView(target: req.target, existingSession: req.session)
+        }
         .onAppear {
             if selectedArticle == nil {
                 selectedArticle = initialSelectedArticle
