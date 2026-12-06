@@ -11,6 +11,7 @@ struct RootTabView: View {
 
     @State private var streamSelection: WorkspaceSidebarItem = RootTabView.initialStreamSelection()
     @State private var isDrawerOpen: Bool = CommandLine.arguments.contains("--sim-open-drawer")
+    @State private var hasAppliedLaunchTab = false
 
     var body: some View {
         @Bindable var m = manager
@@ -34,6 +35,13 @@ struct RootTabView: View {
         }
         .sheet(item: $p.presentedSheetMode) { mode in
             ManageProfilesSheet(initialMode: mode)
+        }
+        .onAppear {
+            guard !hasAppliedLaunchTab else { return }
+            hasAppliedLaunchTab = true
+            if CommandLine.arguments.contains("--sim-open-bookmarks") {
+                profileManager.activeTab = "bookmarks"
+            }
         }
         .environment(\.chromaTheme, settings.readerTheme)
         .environment(\.chromaHeadlineDesign, settings.headlineDesign)
@@ -96,6 +104,11 @@ struct RootTabView: View {
                         .id(streamSelection)
                 }
             }
+            Tab("Bookmarks", systemImage: "bookmark.fill", value: "bookmarks") {
+                NavigationStack {
+                    BookmarksView(onOpenDrawer: openDrawer)
+                }
+            }
             Tab("Library", systemImage: "square.grid.2x2.fill", value: "library") {
                 FeedsListView()
             }
@@ -126,11 +139,7 @@ struct RootTabView: View {
                 onOpenDrawer: openDrawer
             )
         case .saved:
-            ArticleListView(
-                scope: .starred,
-                title: "Read Later",
-                onOpenDrawer: openDrawer
-            )
+            BookmarksView(onOpenDrawer: openDrawer)
         case .folder(let folderName):
             ArticleListView(
                 scope: .folder(folderName),
