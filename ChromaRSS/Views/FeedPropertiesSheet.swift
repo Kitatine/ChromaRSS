@@ -408,6 +408,11 @@ struct ChooseFeedFolderSheet: View {
                     .foregroundStyle(accent.color)
                 TextField("New folder name", text: $newFolderName, prompt: Text("Create new folder…"))
                     .textFieldStyle(.plain)
+                    .onSubmit {
+                        if let trimmed = newFolderName.nilIfEmpty {
+                            assignFolder(trimmed)
+                        }
+                    }
                 Button("Move") {
                     if let trimmed = newFolderName.nilIfEmpty {
                         assignFolder(trimmed)
