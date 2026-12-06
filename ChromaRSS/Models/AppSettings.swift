@@ -14,6 +14,8 @@ final class AppSettings {
         static let headlineDesign = "headlineDesign"
         static let surfaceStyle = "surfaceStyle"
         static let accentStyle = "accentStyle"
+        static let autoTranslateInReader = "autoTranslateInReader"
+        static let readerFontScale = "readerFontScale"
     }
 
     var defaultOpenInExtensionBrowser: Bool {
@@ -43,6 +45,12 @@ final class AppSettings {
     var accentStyle: AccentStyle {
         didSet { UserDefaults.standard.set(accentStyle.rawValue, forKey: Key.accentStyle) }
     }
+    var autoTranslateInReader: Bool {
+        didSet { UserDefaults.standard.set(autoTranslateInReader, forKey: Key.autoTranslateInReader) }
+    }
+    var readerFontScale: Double {
+        didSet { UserDefaults.standard.set(readerFontScale, forKey: Key.readerFontScale) }
+    }
 
     init() {
         let d = UserDefaults.standard
@@ -55,7 +63,9 @@ final class AppSettings {
             Key.readerTheme: ReaderTheme.system.rawValue,
             Key.headlineDesign: HeadlineDesign.serif.rawValue,
             Key.surfaceStyle: SurfaceStyle.liquidGlass.rawValue,
-            Key.accentStyle: AccentStyle.indigo.rawValue
+            Key.accentStyle: AccentStyle.indigo.rawValue,
+            Key.autoTranslateInReader: false,
+            Key.readerFontScale: 1.0
         ])
         defaultOpenInExtensionBrowser = d.bool(forKey: Key.openInExtension)
         autoGrantExtensionPermissions = d.bool(forKey: Key.autoGrant)
@@ -66,6 +76,9 @@ final class AppSettings {
         headlineDesign = HeadlineDesign(rawValue: d.string(forKey: Key.headlineDesign) ?? "") ?? .serif
         surfaceStyle = SurfaceStyle(rawValue: d.string(forKey: Key.surfaceStyle) ?? "") ?? .liquidGlass
         accentStyle = AccentStyle(rawValue: d.string(forKey: Key.accentStyle) ?? "") ?? .indigo
+        autoTranslateInReader = d.bool(forKey: Key.autoTranslateInReader)
+        let savedScale = d.double(forKey: Key.readerFontScale)
+        readerFontScale = savedScale > 0.6 ? savedScale : 1.0
 
         let args = CommandLine.arguments
         if let raw = Self.launchValue("--sim-surface", in: args), let override = SurfaceStyle(rawValue: raw) {

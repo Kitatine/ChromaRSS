@@ -1,0 +1,495 @@
+import Foundation
+import Network
+import os
+import ChromaRSSCore
+
+struct ReaderPageStore: Sendable {
+    var pages: [String: Data] = [:]
+    var order: [String] = []
+}
+
+/// Loopback-only HTTP server serving clean native-styled article HTML so Chrome WebExtensions
+/// (such as Immersive Translate) inject and run directly inside the native reader view.
+@MainActor
+final class LocalReaderServer {
+    static let shared = LocalReaderServer()
+
+    private var listener: NWListener?
+    private(set) var port: UInt16 = 0
+    nonisolated private let store = OSAllocatedUnfairLock(initialState: ReaderPageStore())
+
+    func publish(html: String, slug: String) async throws -> URL {
+        let port = try await ensureStarted()
+        let safeSlug = slug.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? "article"
+        let htmlData = Data(html.utf8)
+        store.withLock { state in
+            state.pages[safeSlug] = htmlData
+            state.order.removeAll { $0 == safeSlug }
+            state.order.append(safeSlug)
+            if state.order.count > 20 {
+                let oldest = state.order.removeFirst()
+                state.pages.removeValue(forKey: oldest)
+            }
+        }
+        guard let url = URL(string: "http://127.0.0.1:\(port)/reader/\(safeSlug)") else {
+            throw URLError(.badURL)
+        }
+        return url
+    }
+
+    private func ensureStarted() async throws -> UInt16 {
+        if port != 0, let listener, listener.state == .ready {
+            return port
+        }
+        listener?.cancel()
+
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
+        let newListener = try NWListener(using: params)
+        let storeRef = self.store
+
+        newListener.newConnectionHandler = { conn in
+            Self.handleConnection(conn, store: storeRef)
+        }
+
+        let boundPort: UInt16 = try await withCheckedThrowingContinuation { cont in
+            let done = OSAllocatedUnfairLock(initialState: false)
+            newListener.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    let shouldResume = done.withLock { flag -> Bool in
+                        if flag { return false }
+                        flag = true
+                        return true
+                    }
+                    if shouldResume {
+                        cont.resume(returning: newListener.port?.rawValue ?? 0)
+                    }
+                case .failed(let error):
+                    let shouldResume = done.withLock { flag -> Bool in
+                        if flag { return false }
+                        flag = true
+                        return true
+                    }
+                    if shouldResume {
+                        cont.resume(throwing: error)
+                    }
+                default:
+                    break
+                }
+            }
+            newListener.start(queue: .global(qos: .userInitiated))
+        }
+
+        self.listener = newListener
+        self.port = boundPort
+        return boundPort
+    }
+
+    nonisolated private static func handleConnection(_ conn: NWConnection, store: OSAllocatedUnfairLock<ReaderPageStore>) {
+        conn.start(queue: .global(qos: .userInitiated))
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 16_384) { data, _, _, _ in
+            let req = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            let firstLine = req.split(separator: "\r\n").first ?? ""
+            let rawTarget = firstLine.split(separator: " ").dropFirst().first.map(String.init) ?? "/"
+            let cleanPath = rawTarget.split(separator: "?").first.map(String.init) ?? rawTarget
+
+            var bodyData: Data?
+            if cleanPath.hasPrefix("/reader/") {
+                let slug = String(cleanPath.dropFirst("/reader/".count))
+                bodyData = store.withLock { $0.pages[slug] }
+            }
+
+            let body = bodyData ?? Data("<!doctype html><html><body><p>Article not found.</p></body></html>".utf8)
+            let status = bodyData != nil ? "200 OK" : "404 Not Found"
+            let header = "HTTP/1.1 \(status)\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+            var response = Data(header.utf8)
+            response.append(body)
+            conn.send(content: response, completion: .contentProcessed { _ in
+                conn.cancel()
+            })
+        }
+    }
+}
+
+enum NativeReaderHTMLBuilder {
+    private static let scriptStyleRegex = try? NSRegularExpression(pattern: "(?is)<(script|style|noscript|iframe|form|svg|object|embed)[^>]*>.*?</\\1>")
+    private static let emptySelfClosingRegex = try? NSRegularExpression(pattern: "(?is)<(script|style|iframe|link|meta|input)[^>]*/?>")
+    private static let eventAttrRegex = try? NSRegularExpression(pattern: #"(?is)\s+on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)"#)
+    private static let fixedDimAttrRegex = try? NSRegularExpression(pattern: #"(?is)\s+(width|height|style|class|id)\s*=\s*("[^"]*"|'[^']*')"#)
+    private static let firstTagRegex = try? NSRegularExpression(pattern: #"(?is)<(p|div|h[1-6]|ul|ol|blockquote|pre|article|section|figure)\b"#)
+
+    @MainActor
+    static func buildHTML(
+        article: Article,
+        bodyHTML: String,
+        theme: ReaderTheme,
+        headlineDesign: HeadlineDesign,
+        accent: AccentStyle,
+        fontScale: Double
+    ) -> String {
+        let escapedTitle = escapeHTML(article.title)
+        let feedTitle = escapeHTML(article.feed?.title ?? "Article")
+        let folderName = article.feed?.folderName?.nilIfEmpty.map(escapeHTML)
+        let author = article.author?.nilIfEmpty.map(escapeHTML)
+
+        let formattedDate: String? = article.publishedAt.map {
+            let df = DateFormatter()
+            df.dateStyle = .medium
+            df.timeStyle = .short
+            return df.string(from: $0)
+        }
+
+        let sanitizedBody = prepareBodyHTML(bodyHTML, fallbackSummary: article.summary)
+        let baseTag: String
+        if let resolved = article.resolvedURL {
+            baseTag = #"<base href="\#(escapeHTML(resolved.absoluteString))">"#
+        } else {
+            baseTag = ""
+        }
+
+        let heroImageHTML: String
+        if let imageURL = article.imageURL?.nilIfEmpty,
+           !sanitizedBody.contains(imageURL),
+           !sanitizedBody.prefix(700).localizedCaseInsensitiveContains("<img") {
+            heroImageHTML = #"<figure class="chroma-hero"><img src="\#(escapeHTML(imageURL))" alt=""></figure>"#
+        } else {
+            heroImageHTML = ""
+        }
+
+        var metaBits: [String] = []
+        if let author { metaBits.append(author) }
+        if let formattedDate { metaBits.append(escapeHTML(formattedDate)) }
+        let metaLine = metaBits.joined(separator: " · ")
+
+        let langAttr = inferHTMLLang(title: article.title, body: bodyHTML)
+
+        return """
+        <!DOCTYPE html>
+        <html lang="\(langAttr)" data-theme="\(theme.rawValue)" data-font="\(headlineDesign.rawValue)" style="--reader-scale: \(String(format: "%.2f", fontScale)); --accent: \(cssHex(accent));">
+        <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+          <meta name="color-scheme" content="light dark">
+          \(baseTag)
+          <title>\(escapedTitle)</title>
+          <style>
+            :root {
+              --reader-scale: 1.00;
+              --accent: #3B5BDB;
+              --bg: #FFFFFF;
+              --fg: #181A1F;
+              --muted: #6C707D;
+              --surface: #F3F5FA;
+              --border: rgba(15, 23, 42, 0.10);
+              --headline-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans", sans-serif;
+              --body-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans", sans-serif;
+            }
+            html[data-font="serif"] {
+              --headline-font: "New York", "Songti SC", "Hiragino Mincho ProN", Georgia, serif;
+            }
+            html[data-theme="light"] {
+              --bg: #FFFFFF;
+              --fg: #181A1F;
+              --muted: #666B78;
+              --surface: #F3F5FA;
+              --border: rgba(15, 23, 42, 0.09);
+            }
+            html[data-theme="sepia"] {
+              --bg: #FBF7EF;
+              --fg: #342B20;
+              --muted: #7C6A55;
+              --surface: #F1E9DA;
+              --border: rgba(115, 92, 61, 0.16);
+            }
+            html[data-theme="dark"] {
+              --bg: #13161E;
+              --fg: #EAEEF7;
+              --muted: #98A2B8;
+              --surface: #1D222E;
+              --border: rgba(255, 255, 255, 0.11);
+            }
+            @media (prefers-color-scheme: dark) {
+              html[data-theme="system"] {
+                --bg: #13161E;
+                --fg: #EAEEF7;
+                --muted: #98A2B8;
+                --surface: #1D222E;
+                --border: rgba(255, 255, 255, 0.11);
+              }
+            }
+            * { box-sizing: border-box; }
+            html, body {
+              margin: 0;
+              padding: 0;
+              background: var(--bg);
+              color: var(--fg);
+              font-family: var(--body-font);
+              -webkit-text-size-adjust: 100%;
+            }
+            main.chroma-reader {
+              max-width: 720px;
+              margin: 0 auto;
+              padding: 18px 20px 104px;
+            }
+            .chroma-source {
+              display: flex;
+              flex-wrap: wrap;
+              align-items: center;
+              gap: 8px;
+              margin-bottom: 10px;
+            }
+            .chroma-badge {
+              display: inline-flex;
+              align-items: center;
+              font-size: 12px;
+              font-weight: 600;
+              color: var(--accent);
+              background: color-mix(in srgb, var(--accent) 13%, transparent);
+              padding: 4px 10px;
+              border-radius: 999px;
+            }
+            .chroma-folder {
+              font-size: 12px;
+              font-weight: 600;
+              color: var(--muted);
+            }
+            h1.chroma-title {
+              font-family: var(--headline-font);
+              font-size: calc(27px * var(--reader-scale));
+              line-height: 1.24;
+              letter-spacing: -0.015em;
+              margin: 0 0 10px;
+              color: var(--fg);
+            }
+            .chroma-meta {
+              font-size: 13px;
+              color: var(--muted);
+              margin-bottom: 18px;
+              line-height: 1.4;
+            }
+            hr.chroma-divider {
+              border: 0;
+              border-top: 1px solid var(--border);
+              margin: 0 0 20px;
+            }
+            .chroma-hero {
+              margin: 0 0 20px;
+            }
+            article.chroma-body {
+              font-size: calc(17px * var(--reader-scale));
+              line-height: 1.72;
+              overflow-wrap: break-word;
+            }
+            article.chroma-body h1, article.chroma-body h2, article.chroma-body h3, article.chroma-body h4 {
+              font-family: var(--headline-font);
+              line-height: 1.3;
+              margin: 1.45em 0 0.55em;
+              color: var(--fg);
+            }
+            article.chroma-body h2 { font-size: calc(21px * var(--reader-scale)); }
+            article.chroma-body h3 { font-size: calc(18.5px * var(--reader-scale)); }
+            article.chroma-body p {
+              margin: 0 0 1.05em;
+            }
+            article.chroma-body a {
+              color: var(--accent);
+              text-decoration: underline;
+              text-decoration-thickness: 1.2px;
+              text-underline-offset: 3px;
+            }
+            article.chroma-body img, figure.chroma-hero img {
+              display: block;
+              max-width: 100%;
+              height: auto;
+              border-radius: 14px;
+              margin: 14px auto;
+            }
+            article.chroma-body figure {
+              margin: 16px 0;
+            }
+            article.chroma-body figcaption {
+              font-size: 13px;
+              color: var(--muted);
+              text-align: center;
+              margin-top: 6px;
+            }
+            article.chroma-body blockquote {
+              margin: 1.2em 0;
+              padding: 12px 16px;
+              background: var(--surface);
+              border-left: 3.5px solid var(--accent);
+              border-radius: 10px;
+              color: var(--fg);
+            }
+            article.chroma-body pre {
+              background: var(--surface);
+              border: 1px solid var(--border);
+              border-radius: 12px;
+              padding: 13px 14px;
+              overflow-x: auto;
+              font-size: calc(13.5px * var(--reader-scale));
+              line-height: 1.5;
+            }
+            article.chroma-body code {
+              font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+              font-size: 0.9em;
+            }
+            article.chroma-body ul, article.chroma-body ol {
+              padding-left: 1.35em;
+              margin: 0 0 1.05em;
+            }
+            article.chroma-body li {
+              margin-bottom: 0.4em;
+            }
+          </style>
+        </head>
+        <body>
+          <main class="chroma-reader">
+            <div class="chroma-source">
+              <span class="chroma-badge">\(feedTitle)</span>
+              \(folderName.map { "<span class=\"chroma-folder\">\($0)</span>" } ?? "")
+            </div>
+            <h1 class="chroma-title">\(escapedTitle)</h1>
+            \(metaLine.isEmpty ? "" : "<div class=\"chroma-meta\">\(metaLine)</div>")
+            <hr class="chroma-divider">
+            \(heroImageHTML)
+            <article class="chroma-body">
+              \(sanitizedBody)
+            </article>
+          </main>
+        </body>
+        </html>
+        """
+    }
+
+    static func prepareBodyHTML(_ rawHTML: String, fallbackSummary: String?) -> String {
+        let candidate = rawHTML.nilIfEmpty ?? fallbackSummary?.nilIfEmpty ?? ""
+        guard !candidate.isEmpty else {
+            return "<p>No article body was included in the RSS feed. Tap <strong>Web</strong> in the top bar to load the original page.</p>"
+        }
+
+        let hasBlockMarkup: Bool
+        if let firstTagRegex {
+            let range = NSRange(location: 0, length: (candidate as NSString).length)
+            hasBlockMarkup = firstTagRegex.firstMatch(in: candidate, range: range) != nil
+        } else {
+            hasBlockMarkup = false
+        }
+
+        if hasBlockMarkup {
+            var cleaned = candidate
+            cleaned = replace(cleaned, regex: scriptStyleRegex, with: "")
+            cleaned = replace(cleaned, regex: emptySelfClosingRegex, with: "")
+            cleaned = replace(cleaned, regex: eventAttrRegex, with: "")
+            cleaned = replace(cleaned, regex: fixedDimAttrRegex, with: "")
+            return cleaned
+        }
+
+        let plain = HTMLTextExtractor.plainText(from: candidate, maxLength: 0, preserveParagraphs: true)
+        let paragraphs = plain
+            .components(separatedBy: "\n\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if paragraphs.isEmpty {
+            return "<p>\(escapeHTML(plain))</p>"
+        }
+        return paragraphs.map { "<p>\(escapeHTML($0))</p>" }.joined(separator: "\n")
+    }
+
+    static func cssHex(_ accent: AccentStyle) -> String {
+        switch accent {
+        case .indigo: "#3B5BDB"
+        case .ocean: "#1491A9"
+        case .emerald: "#1EA26F"
+        case .coral: "#E6524C"
+        case .plum: "#814BC9"
+        }
+    }
+
+    private static func escapeHTML(_ text: String) -> String {
+        text
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+    }
+
+    private static func replace(_ s: String, regex: NSRegularExpression?, with template: String) -> String {
+        guard let regex else { return s }
+        let range = NSRange(location: 0, length: (s as NSString).length)
+        return regex.stringByReplacingMatches(in: s, range: range, withTemplate: template)
+    }
+
+    private static func inferHTMLLang(title: String, body: String) -> String {
+        let sample = title + body.prefix(200)
+        for scalar in sample.unicodeScalars {
+            if (0x3040...0x30FF).contains(scalar.value) { return "ja" }
+        }
+        return "en"
+    }
+}
+
+/// Lightweight readability extractor that pulls clean article markup from the original webpage
+/// when an RSS feed only ships a short excerpt.
+enum ArticleContentFetcher {
+    private static let noiseRegex = try? NSRegularExpression(
+        pattern: "(?is)<(script|style|noscript|nav|header|footer|aside|form|template|svg)[^>]*>.*?</\\1>|<!--.*?-->"
+    )
+    private static let articleRegex = try? NSRegularExpression(pattern: "(?is)<article\\b[^>]*>(.*?)</article>")
+    private static let mainRegex = try? NSRegularExpression(pattern: "(?is)<main\\b[^>]*>(.*?)</main>")
+    private static let blockRegex = try? NSRegularExpression(pattern: "(?is)<(p|h2|h3|h4|blockquote|pre|figure)\\b[^>]*>.*?</\\1>")
+
+    nonisolated static func fetchReadableHTML(from url: URL) async -> String? {
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 12
+        req.assumesHTTP3Capable = false
+        req.setValue(
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 18_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.4 Mobile/15E148 Safari/604.1",
+            forHTTPHeaderField: "User-Agent"
+        )
+        guard let (data, resp) = try? await URLSession.shared.data(for: req) else { return nil }
+        if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            return nil
+        }
+        let html = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
+        guard !html.isEmpty else { return nil }
+
+        let stripped = stripNoise(html)
+        if let articleInner = firstCapture(in: stripped, regex: articleRegex),
+           HTMLTextExtractor.plainText(from: articleInner, maxLength: 0).count >= 260 {
+            return articleInner
+        }
+        if let mainInner = firstCapture(in: stripped, regex: mainRegex),
+           HTMLTextExtractor.plainText(from: mainInner, maxLength: 0).count >= 260 {
+            return mainInner
+        }
+
+        if let blockRegex {
+            let ns = stripped as NSString
+            let matches = blockRegex.matches(in: stripped, range: NSRange(location: 0, length: ns.length))
+            let blocks = matches
+                .map { ns.substring(with: $0.range) }
+                .filter { HTMLTextExtractor.plainText(from: $0, maxLength: 0).count >= 24 }
+            let joined = blocks.joined(separator: "\n")
+            if HTMLTextExtractor.plainText(from: joined, maxLength: 0).count >= 220 {
+                return joined
+            }
+        }
+        return nil
+    }
+
+    nonisolated private static func stripNoise(_ html: String) -> String {
+        guard let noiseRegex else { return html }
+        let range = NSRange(location: 0, length: (html as NSString).length)
+        return noiseRegex.stringByReplacingMatches(in: html, range: range, withTemplate: "")
+    }
+
+    nonisolated private static func firstCapture(in html: String, regex: NSRegularExpression?) -> String? {
+        guard let regex else { return nil }
+        let ns = html as NSString
+        guard let match = regex.firstMatch(in: html, range: NSRange(location: 0, length: ns.length)),
+              match.numberOfRanges > 1 else { return nil }
+        return ns.substring(with: match.range(at: 1))
+    }
+}
