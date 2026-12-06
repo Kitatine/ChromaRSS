@@ -21,6 +21,8 @@ struct ArticleListView: View {
     var selectedArticle: Binding<Article?>? = nil
     var showEmptyStarterButton: Bool = false
     var enableGroupSwitcher: Bool = false
+    var onOpenDrawer: (() -> Void)? = nil
+    var onFeedDeleted: ((String) -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
@@ -46,13 +48,17 @@ struct ArticleListView: View {
         title: String,
         selectedArticle: Binding<Article?>? = nil,
         showEmptyStarterButton: Bool = false,
-        enableGroupSwitcher: Bool = false
+        enableGroupSwitcher: Bool = false,
+        onOpenDrawer: (() -> Void)? = nil,
+        onFeedDeleted: ((String) -> Void)? = nil
     ) {
         self.scope = scope
         self.title = title
         self.selectedArticle = selectedArticle
         self.showEmptyStarterButton = showEmptyStarterButton
         self.enableGroupSwitcher = enableGroupSwitcher
+        self.onOpenDrawer = onOpenDrawer
+        self.onFeedDeleted = onFeedDeleted
         let sort = [SortDescriptor(\Article.sortDate, order: .reverse)]
         switch scope {
         case .all, .today, .folder, .unread:
@@ -243,7 +249,24 @@ struct ArticleListView: View {
         .searchable(text: $search, prompt: "Search articles")
         .refreshable { await refresh() }
         .toolbar {
-            if enableGroupSwitcher {
+            if let onOpenDrawer {
+                ToolbarItem(placement: .chromaLeading) {
+                    Button {
+                        onOpenDrawer()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "line.3.horizontal")
+                                .font(.subheadline.weight(.semibold))
+                            ProfileAvatarView(profile: profileManager.activeProfile, size: 22)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .chromaPillSurface(theme: theme, isSelected: false)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Open Subscriptions Sidebar")
+                }
+            } else if enableGroupSwitcher {
                 ToolbarItem(placement: .chromaLeading) {
                     ProfileSwitcherButton()
                 }
@@ -344,7 +367,8 @@ struct ArticleListView: View {
             modelContext.delete(feed)
             try? modelContext.save()
         }
-        if case .feed = scope {
+        onFeedDeleted?(deletedURL)
+        if case .feed = scope, onOpenDrawer == nil {
             dismiss()
         }
     }

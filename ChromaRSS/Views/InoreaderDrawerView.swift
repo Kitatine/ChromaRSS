@@ -1,0 +1,619 @@
+import SwiftUI
+import SwiftData
+
+/// Inoreader-inspired slide-out sidebar drawer with profile switcher, smart streams,
+/// collapsible folder accordions, feed unread badges, and quick edit/subscribe controls.
+struct InoreaderDrawerView: View {
+    @Binding var selection: WorkspaceSidebarItem
+    @Binding var isPresented: Bool
+    var onSelectTab: (String) -> Void
+
+    @Environment(\.modelContext) private var modelContext
+    @Environment(\.chromaTheme) private var theme
+    @Environment(\.chromaAccent) private var accent
+    @Environment(\.chromaSurfaceStyle) private var surfaceStyle
+    @Environment(\.colorScheme) private var systemColorScheme
+    @Environment(ProfileManager.self) private var profileManager
+    @Environment(ExtensionManager.self) private var manager
+    @Environment(FeedSyncService.self) private var sync
+
+    @Query(sort: \Feed.title) private var feeds: [Feed]
+    @Query(sort: \Article.sortDate, order: .reverse) private var allArticles: [Article]
+
+    @State private var isProfileDropdownOpen = false
+    @State private var collapsedFolders: Set<String> = []
+    @State private var isEditingFeeds = false
+    @State private var showAddFeed = false
+    @State private var manageGroupTarget: ManageGroupTarget?
+    @State private var hasAppliedLaunchArgs = false
+
+    private var isDark: Bool {
+        theme == .dark || (theme == .system && systemColorScheme == .dark)
+    }
+
+    private var drawerFill: Color {
+        if isDark {
+            return Color(red: 0.118, green: 0.122, blue: 0.153)
+        }
+        return theme.surfaceColor
+    }
+
+    private var unreadCount: Int {
+        allArticles.filter { !$0.isRead }.count
+    }
+
+    private var todayCount: Int {
+        allArticles.filter { Calendar.current.isDateInToday($0.sortDate) }.count
+    }
+
+    private var savedCount: Int {
+        allArticles.filter(\.isStarred).count
+    }
+
+    var body: some View {
+        let groups = Dictionary(grouping: feeds) { FeedGrouping.folderName(for: $0) }
+        let sortedFolders = groups.keys.sorted()
+
+        VStack(spacing: 0) {
+            profileHeader
+            if isProfileDropdownOpen {
+                profileDropdownTray
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+
+            Divider().opacity(isDark ? 0.35 : 0.65)
+
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    smartStreamsSection
+
+                    Divider()
+                        .opacity(isDark ? 0.35 : 0.65)
+                        .padding(.vertical, 6)
+
+                    feedsSectionHeader
+
+                    if feeds.isEmpty {
+                        Button {
+                            showAddFeed = true
+                        } label: {
+                            HStack(spacing: ChromaSpacing.s) {
+                                Image(systemName: "plus.circle.fill")
+                                    .foregroundStyle(accent.color)
+                                Text("Subscribe to a Feed…")
+                                    .font(.subheadline.weight(.medium))
+                                Spacer()
+                            }
+                            .padding(.horizontal, ChromaSpacing.m)
+                            .padding(.vertical, ChromaSpacing.s)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        ForEach(sortedFolders, id: \.self) { folder in
+                            folderAccordion(
+                                folder: folder,
+                                folderFeeds: groups[folder] ?? []
+                            )
+                        }
+                    }
+
+                    Divider()
+                        .opacity(isDark ? 0.35 : 0.65)
+                        .padding(.vertical, 6)
+
+                    drawerUtilityRow(
+                        title: "Chrome Plugins",
+                        systemImage: "puzzlepiece.extension",
+                        badgeCount: manager.enabledRecords.count,
+                        badgeAccent: ChromaPalette.emerald
+                    ) {
+                        closeAndRun { onSelectTab("plugins") }
+                    }
+
+                    drawerUtilityRow(
+                        title: "Settings",
+                        systemImage: "gearshape",
+                        badgeCount: 0,
+                        badgeAccent: accent.color
+                    ) {
+                        closeAndRun { onSelectTab("settings") }
+                    }
+                }
+                .padding(.bottom, ChromaSpacing.l)
+            }
+        }
+        .background { drawerBackground }
+        .overlay(alignment: .trailing) {
+            Rectangle()
+                .fill(isDark ? Color.white.opacity(0.08) : theme.borderColor)
+                .frame(width: 0.5)
+                .ignoresSafeArea()
+        }
+        .shadow(color: Color.black.opacity(isDark ? 0.45 : 0.16), radius: 22, x: 6, y: 0)
+        .sheet(isPresented: $showAddFeed) { AddFeedSheet() }
+        .sheet(item: $manageGroupTarget) { ManageGroupSheet(target: $0) }
+        .onAppear {
+            guard !hasAppliedLaunchArgs else { return }
+            hasAppliedLaunchArgs = true
+            if let collapsed = AppSettings.launchValue("--sim-collapse-folder") {
+                collapsedFolders.insert(collapsed)
+            }
+            if case .feed(let url) = selection,
+               let feed = feeds.first(where: { $0.feedURL == url }) {
+                collapsedFolders.remove(FeedGrouping.folderName(for: feed))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var drawerBackground: some View {
+        ZStack {
+            if surfaceStyle == .solid {
+                drawerFill
+            } else {
+                drawerFill.opacity(isDark ? 0.90 : 0.82)
+                Rectangle()
+                    .fill(surfaceStyle == .liquidGlass ? .ultraThinMaterial : .regularMaterial)
+            }
+        }
+        .ignoresSafeArea()
+    }
+
+    private var profileHeader: some View {
+        let active = profileManager.activeProfile
+        return Button {
+            withAnimation(.snappy(duration: 0.22)) {
+                isProfileDropdownOpen.toggle()
+            }
+        } label: {
+            HStack(spacing: ChromaSpacing.s) {
+                ProfileAvatarView(profile: active, size: 42)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(active.name)
+                        .font(.headline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text("\(feeds.count) \(feeds.count == 1 ? "feed" : "feeds") · \(profileManager.profiles.count) \(profileManager.profiles.count == 1 ? "profile" : "profiles")")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 0)
+
+                Image(systemName: "chevron.down")
+                    .font(.caption.bold())
+                    .foregroundStyle(.secondary)
+                    .rotationEffect(.degrees(isProfileDropdownOpen ? 180 : 0))
+            }
+            .padding(.horizontal, ChromaSpacing.m)
+            .padding(.vertical, ChromaSpacing.s)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Switch Reading Profile (\(active.name))")
+    }
+
+    private var profileDropdownTray: some View {
+        VStack(spacing: 2) {
+            ForEach(profileManager.profiles) { profile in
+                let isCurrent = profile.id == profileManager.activeProfileID
+                Button {
+                    withAnimation(.snappy(duration: 0.2)) {
+                        profileManager.select(profile)
+                        isProfileDropdownOpen = false
+                    }
+                } label: {
+                    HStack(spacing: ChromaSpacing.s) {
+                        ProfileAvatarView(profile: profile, size: 28)
+                        Text(profile.name)
+                            .font(.subheadline.weight(isCurrent ? .semibold : .regular))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Spacer()
+                        if isCurrent {
+                            Image(systemName: "checkmark")
+                                .font(.caption.bold())
+                                .foregroundStyle(profile.accentStyle.color)
+                        }
+                    }
+                    .padding(.horizontal, ChromaSpacing.m)
+                    .padding(.vertical, 8)
+                    .background(isCurrent ? profile.accentStyle.color.opacity(0.10) : Color.clear)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+
+            HStack(spacing: ChromaSpacing.xs) {
+                Button {
+                    isProfileDropdownOpen = false
+                    profileManager.presentedSheetMode = .createBlank
+                } label: {
+                    Label("Blank Profile", systemImage: "person.crop.circle.badge.plus")
+                        .font(.caption.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button {
+                    isProfileDropdownOpen = false
+                    profileManager.presentedSheetMode = .manage
+                } label: {
+                    Label("Manage", systemImage: "slider.horizontal.3")
+                        .font(.caption.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+            .padding(.horizontal, ChromaSpacing.m)
+            .padding(.vertical, ChromaSpacing.xs)
+        }
+        .padding(.bottom, ChromaSpacing.xs)
+        .background(isDark ? Color.white.opacity(0.035) : Color.black.opacity(0.03))
+    }
+
+    private var smartStreamsSection: some View {
+        VStack(spacing: 0) {
+            smartStreamRow(title: "All Articles", systemImage: "newspaper", count: unreadCount, item: .all)
+            smartStreamRow(title: "Unread", systemImage: "circle.inset.filled", count: unreadCount, item: .unread)
+            smartStreamRow(title: "Today", systemImage: "sun.max", count: todayCount, item: .today)
+            smartStreamRow(title: "Read later", systemImage: "bookmark", count: savedCount, item: .saved)
+            drawerUtilityRow(title: "Library", systemImage: "square.grid.2x2", badgeCount: 0, badgeAccent: accent.color) {
+                closeAndRun { onSelectTab("library") }
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func smartStreamRow(
+        title: String,
+        systemImage: String,
+        count: Int,
+        item: WorkspaceSidebarItem
+    ) -> some View {
+        let isSelected = selection == item
+        return Button {
+            selectAndClose(item)
+        } label: {
+            HStack(spacing: 0) {
+                Rectangle()
+                    .fill(isSelected ? accent.color : Color.clear)
+                    .frame(width: 4)
+
+                HStack(spacing: ChromaSpacing.s) {
+                    Image(systemName: systemImage)
+                        .font(.body)
+                        .foregroundStyle(isSelected ? accent.color : .secondary)
+                        .frame(width: 24)
+
+                    Text(title)
+                        .font(.body.weight(isSelected ? .semibold : .regular))
+                        .foregroundStyle(.primary)
+
+                    Spacer(minLength: 0)
+
+                    if count > 0 {
+                        Text(formattedCount(count))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(accent.color)
+                    }
+                }
+                .padding(.leading, ChromaSpacing.s)
+                .padding(.trailing, ChromaSpacing.m)
+                .padding(.vertical, 11)
+            }
+            .background(isSelected ? accent.color.opacity(isDark ? 0.14 : 0.10) : Color.clear)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func drawerUtilityRow(
+        title: String,
+        systemImage: String,
+        badgeCount: Int,
+        badgeAccent: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 0) {
+                Color.clear.frame(width: 4)
+                HStack(spacing: ChromaSpacing.s) {
+                    Image(systemName: systemImage)
+                        .font(.body)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24)
+                    Text(title)
+                        .font(.body)
+                        .foregroundStyle(.primary)
+                    Spacer(minLength: 0)
+                    if badgeCount > 0 {
+                        Text("\(badgeCount)")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(badgeAccent)
+                    }
+                }
+                .padding(.leading, ChromaSpacing.s)
+                .padding(.trailing, ChromaSpacing.m)
+                .padding(.vertical, 11)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var feedsSectionHeader: some View {
+        HStack(spacing: ChromaSpacing.xs) {
+            Text("Feeds")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            Spacer()
+
+            Button {
+                withAnimation(.snappy(duration: 0.2)) {
+                    isEditingFeeds.toggle()
+                }
+            } label: {
+                Image(systemName: isEditingFeeds ? "checkmark.circle.fill" : "pencil")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(isEditingFeeds ? ChromaPalette.coral : .secondary)
+                    .frame(width: 30, height: 30)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isEditingFeeds ? "Done Editing Feeds" : "Edit Feeds")
+
+            Button {
+                manageGroupTarget = .createNew
+            } label: {
+                Image(systemName: "folder.badge.plus")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 30, height: 30)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("New Feed Group")
+
+            Button {
+                showAddFeed = true
+            } label: {
+                Image(systemName: "plus")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(accent.color)
+                    .frame(width: 30, height: 30)
+                    .background(accent.color.opacity(isDark ? 0.22 : 0.14), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Subscribe to Feed")
+        }
+        .padding(.horizontal, ChromaSpacing.m)
+        .padding(.vertical, ChromaSpacing.xs)
+    }
+
+    private func folderAccordion(folder: String, folderFeeds: [Feed]) -> some View {
+        let folderUnread = folderFeeds.reduce(0) { $0 + $1.unreadCount }
+        let isCollapsed = collapsedFolders.contains(folder)
+        let isFolderSelected = selection == .folder(folder)
+
+        return VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                Rectangle()
+                    .fill(isFolderSelected ? accent.color : Color.clear)
+                    .frame(width: 4)
+
+                HStack(spacing: ChromaSpacing.xs) {
+                    Button {
+                        withAnimation(.snappy(duration: 0.22)) {
+                            if isCollapsed {
+                                collapsedFolders.remove(folder)
+                            } else {
+                                collapsedFolders.insert(folder)
+                            }
+                        }
+                    } label: {
+                        Image(systemName: isCollapsed ? "chevron.down.circle" : "chevron.up.circle")
+                            .font(.system(size: 20, weight: .regular))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 28, height: 32)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(isCollapsed ? "Expand \(folder)" : "Collapse \(folder)")
+
+                    Button {
+                        selectAndClose(.folder(folder))
+                    } label: {
+                        HStack(spacing: ChromaSpacing.xs) {
+                            Text(folder)
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+
+                            Spacer(minLength: 0)
+
+                            if !isEditingFeeds && folderUnread > 0 {
+                                Text(formattedCount(folderUnread))
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(accent.color)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    if isEditingFeeds {
+                        Button {
+                            manageGroupTarget = .editGroup(folder)
+                        } label: {
+                            Image(systemName: "slider.horizontal.3")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(4)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Edit Group \(folder)")
+                    }
+                }
+                .padding(.leading, ChromaSpacing.xs)
+                .padding(.trailing, ChromaSpacing.m)
+                .padding(.vertical, 10)
+            }
+            .background(isFolderSelected ? accent.color.opacity(isDark ? 0.14 : 0.10) : Color.clear)
+            .contextMenu {
+                Button {
+                    manageGroupTarget = .editGroup(folder)
+                } label: {
+                    Label("Edit Group Feeds…", systemImage: "slider.horizontal.3")
+                }
+                Button {
+                    manageGroupTarget = .createNew
+                } label: {
+                    Label("New Group…", systemImage: "folder.badge.plus")
+                }
+            }
+
+            if !isCollapsed {
+                ForEach(folderFeeds) { feed in
+                    feedRow(feed)
+                }
+            }
+
+            Divider()
+                .opacity(isDark ? 0.28 : 0.45)
+        }
+    }
+
+    private func feedRow(_ feed: Feed) -> some View {
+        let isSelected = selection == .feed(feed.feedURL)
+
+        return HStack(spacing: 0) {
+            Rectangle()
+                .fill(isSelected ? accent.color : Color.clear)
+                .frame(width: 4)
+
+            HStack(spacing: ChromaSpacing.s) {
+                if isEditingFeeds {
+                    Button(role: .destructive) {
+                        deleteFeed(feed)
+                    } label: {
+                        Image(systemName: "minus.circle.fill")
+                            .font(.body)
+                            .foregroundStyle(ChromaPalette.coral)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Delete \(feed.title)")
+                }
+
+                Button {
+                    selectAndClose(.feed(feed.feedURL))
+                } label: {
+                    HStack(spacing: ChromaSpacing.s) {
+                        FeedAvatarView(
+                            title: feed.title,
+                            siteURL: feed.siteURL,
+                            feedURL: feed.feedURL,
+                            iconURL: feed.iconURL,
+                            size: 26
+                        )
+                        Text(feed.title)
+                            .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                        if feed.unreadCount > 0 {
+                            Text(formattedCount(feed.unreadCount))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(accent.color)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.leading, 22)
+            .padding(.trailing, ChromaSpacing.m)
+            .padding(.vertical, 9)
+        }
+        .background(isSelected ? accent.color.opacity(isDark ? 0.16 : 0.11) : Color.clear)
+        .contextMenu {
+            Button {
+                Task { try? await sync.refresh(feed: feed, in: modelContext) }
+            } label: {
+                Label("Refresh Feed", systemImage: "arrow.clockwise")
+            }
+            Menu("Move to Group", systemImage: "folder") {
+                ForEach(FeedGrouping.existingFolderNames(from: feeds), id: \.self) { folderName in
+                    Button {
+                        feed.folderName = folderName
+                        try? modelContext.save()
+                    } label: {
+                        if feed.folderName?.nilIfEmpty == folderName {
+                            Label(folderName, systemImage: "checkmark")
+                        } else {
+                            Text(folderName)
+                        }
+                    }
+                }
+                Divider()
+                Button("Ungrouped") {
+                    feed.folderName = nil
+                    try? modelContext.save()
+                }
+                Button("New Group…") {
+                    manageGroupTarget = .createNew
+                }
+            }
+            Button {
+                feed.preferExtensionBrowser.toggle()
+                try? modelContext.save()
+            } label: {
+                Label(
+                    feed.preferExtensionBrowser ? "Open in Reader Instead" : "Open in Extension Browser",
+                    systemImage: feed.preferExtensionBrowser ? "doc.text" : "puzzlepiece.extension"
+                )
+            }
+            Divider()
+            Button(role: .destructive) {
+                deleteFeed(feed)
+            } label: {
+                Label("Delete Feed", systemImage: "trash")
+            }
+        }
+    }
+
+    private func selectAndClose(_ item: WorkspaceSidebarItem) {
+        selection = item
+        withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
+            isPresented = false
+        }
+    }
+
+    private func closeAndRun(_ action: @escaping () -> Void) {
+        withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
+            isPresented = false
+        }
+        action()
+    }
+
+    private func deleteFeed(_ feed: Feed) {
+        let deletedURL = feed.feedURL
+        withAnimation(.snappy(duration: 0.2)) {
+            if selection == .feed(deletedURL) {
+                selection = .all
+            }
+            modelContext.delete(feed)
+            try? modelContext.save()
+        }
+    }
+
+    private func formattedCount(_ value: Int) -> String {
+        value > 999 ? "1000+" : "\(value)"
+    }
+}

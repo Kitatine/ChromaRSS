@@ -1,10 +1,17 @@
 import SwiftUI
+import SwiftData
 
 struct RootTabView: View {
     @Environment(AppSettings.self) private var settings
     @Environment(ExtensionManager.self) private var manager
     @Environment(ProfileManager.self) private var profileManager
     @Environment(\.horizontalSizeClass) private var sizeClass
+
+    @Query(sort: \Feed.title) private var feeds: [Feed]
+
+    @State private var streamSelection: WorkspaceSidebarItem = RootTabView.initialStreamSelection()
+    @State private var isDrawerOpen: Bool = CommandLine.arguments.contains("--sim-open-drawer")
+    @State private var drawerDragOffset: CGFloat = 0
 
     var body: some View {
         @Bindable var m = manager
@@ -16,7 +23,7 @@ struct RootTabView: View {
             if sizeClass == .regular {
                 InoreaderWorkspaceView()
             } else {
-                compactTabs
+                compactWithDrawer
                     .sheet(item: $m.optionsRequest) { request in
                         ExtensionOptionsSheet(extensionContext: request.context)
                     }
@@ -37,17 +44,75 @@ struct RootTabView: View {
         .preferredColorScheme(settings.readerTheme.colorScheme)
     }
 
+    private var compactWithDrawer: some View {
+        GeometryReader { proxy in
+            let drawerWidth = min(proxy.size.width * 0.84, 340)
+            ZStack(alignment: .leading) {
+                compactTabs
+
+                // Narrow leading-edge swipe zone to open the sidebar without interfering with vertical scroll.
+                if !isDrawerOpen && profileManager.activeTab == "stream" {
+                    Color.clear
+                        .frame(width: 20)
+                        .frame(maxHeight: .infinity)
+                        .contentShape(Rectangle())
+                        .gesture(
+                            DragGesture(minimumDistance: 12, coordinateSpace: .local)
+                                .onEnded { value in
+                                    if value.translation.width > 36 && abs(value.translation.width) > abs(value.translation.height) {
+                                        openDrawer()
+                                    }
+                                }
+                        )
+                }
+
+                if isDrawerOpen {
+                    Color.black.opacity(0.45)
+                        .ignoresSafeArea()
+                        .onTapGesture { closeDrawer() }
+                        .transition(.opacity)
+                        .zIndex(1)
+
+                    InoreaderDrawerView(
+                        selection: $streamSelection,
+                        isPresented: $isDrawerOpen,
+                        onSelectTab: { tab in
+                            profileManager.activeTab = tab
+                        }
+                    )
+                    .frame(width: drawerWidth)
+                    .offset(x: min(0, drawerDragOffset))
+                    .gesture(
+                        DragGesture(minimumDistance: 12, coordinateSpace: .local)
+                            .onChanged { value in
+                                if value.translation.width < 0 {
+                                    drawerDragOffset = value.translation.width
+                                }
+                            }
+                            .onEnded { value in
+                                if value.translation.width < -60 {
+                                    closeDrawer()
+                                } else {
+                                    withAnimation(.spring(response: 0.25, dampingFraction: 0.88)) {
+                                        drawerDragOffset = 0
+                                    }
+                                }
+                            }
+                    )
+                    .transition(.move(edge: .leading))
+                    .zIndex(2)
+                }
+            }
+        }
+    }
+
     private var compactTabs: some View {
         @Bindable var p = profileManager
         return TabView(selection: $p.activeTab) {
             Tab("Stream", systemImage: "newspaper.fill", value: "stream") {
                 NavigationStack {
-                    ArticleListView(
-                        scope: .all,
-                        title: "ChromaRSS",
-                        showEmptyStarterButton: true,
-                        enableGroupSwitcher: true
-                    )
+                    streamDestinationView
+                        .id(streamSelection)
                 }
             }
             Tab("Library", systemImage: "square.grid.2x2.fill", value: "library") {
@@ -61,6 +126,88 @@ struct RootTabView: View {
                 SettingsView()
             }
         }
+    }
+
+    @ViewBuilder
+    private var streamDestinationView: some View {
+        switch streamSelection {
+        case .unread:
+            ArticleListView(
+                scope: .unread,
+                title: "Unread",
+                showEmptyStarterButton: true,
+                onOpenDrawer: openDrawer
+            )
+        case .today:
+            ArticleListView(
+                scope: .today,
+                title: "Today",
+                showEmptyStarterButton: true,
+                onOpenDrawer: openDrawer
+            )
+        case .saved:
+            ArticleListView(
+                scope: .starred,
+                title: "Read Later",
+                onOpenDrawer: openDrawer
+            )
+        case .folder(let folderName):
+            ArticleListView(
+                scope: .folder(folderName),
+                title: folderName,
+                onOpenDrawer: openDrawer,
+                onFeedDeleted: { _ in
+                    let stillHasFeeds = feeds.contains { FeedGrouping.folderName(for: $0) == folderName }
+                    if !stillHasFeeds {
+                        streamSelection = .all
+                    }
+                }
+            )
+        case .feed(let url):
+            let feedTitle = feeds.first(where: { $0.feedURL == url })?.title ?? "Feed"
+            ArticleListView(
+                scope: .feed(url),
+                title: feedTitle,
+                onOpenDrawer: openDrawer,
+                onFeedDeleted: { deletedURL in
+                    if deletedURL == url {
+                        streamSelection = .all
+                    }
+                }
+            )
+        default:
+            ArticleListView(
+                scope: .all,
+                title: "ChromaRSS",
+                showEmptyStarterButton: true,
+                enableGroupSwitcher: true,
+                onOpenDrawer: openDrawer
+            )
+        }
+    }
+
+    private func openDrawer() {
+        drawerDragOffset = 0
+        withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
+            isDrawerOpen = true
+        }
+    }
+
+    private func closeDrawer() {
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.9)) {
+            isDrawerOpen = false
+            drawerDragOffset = 0
+        }
+    }
+
+    private static func initialStreamSelection() -> WorkspaceSidebarItem {
+        if let folder = AppSettings.launchValue("--sim-drawer-folder") {
+            return .folder(folder)
+        }
+        if let feedURL = AppSettings.launchValue("--sim-drawer-feed") {
+            return .feed(feedURL)
+        }
+        return .all
     }
 }
 
