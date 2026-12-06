@@ -394,10 +394,57 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
         ctx.performAction(for: tab)
     }
 
+    struct ExtensionCommandItem: Identifiable {
+        let id: String
+        let title: String
+        let systemImage: String
+        let command: WKWebExtension.Command
+    }
+
+    var preferredTranslationExtensionRecord: InstalledExtensionRecord? {
+        if let immersive = installedImmersiveRecord,
+           immersive.isEnabled,
+           contexts[immersive.id] != nil {
+            return immersive
+        }
+        return enabledRecords.first { translateCommand(for: $0.id) != nil } ?? enabledRecords.first
+    }
+
+    func command(withID commandID: String, for id: String) -> WKWebExtension.Command? {
+        contexts[id]?.commands.first(where: { $0.id == commandID })
+    }
+
     func translateCommand(for id: String) -> WKWebExtension.Command? {
         guard let commands = contexts[id]?.commands else { return nil }
         return commands.first(where: { $0.id == "toggleTranslatePage" })
             ?? commands.first(where: { $0.id.localizedCaseInsensitiveContains("translatepage") })
+    }
+
+    func primaryTranslateCommands(for id: String) -> [ExtensionCommandItem] {
+        let specs: [(String, String, String)] = [
+            ("toggleTranslatePage", "Toggle Bilingual Translation", "character.bubble.fill"),
+            ("toggleOnlyTransation", "Translation Only / Bilingual", "text.alignleft"),
+            ("toggleTranslateToThePageEndImmediately", "Translate Entire Article Now", "arrow.down.doc.fill")
+        ]
+        return specs.compactMap { cmdID, title, icon in
+            guard let cmd = command(withID: cmdID, for: id) else { return nil }
+            return ExtensionCommandItem(id: cmdID, title: title, systemImage: icon, command: cmd)
+        }
+    }
+
+    func engineTranslateCommands(for id: String) -> [ExtensionCommandItem] {
+        let specs: [(String, String, String)] = [
+            ("translateWithOpenAI", "OpenAI", "sparkles"),
+            ("translateWithClaude", "Claude", "brain.head.profile"),
+            ("translateWithGemini", "Gemini", "wand.and.stars"),
+            ("translateWithDeepL", "DeepL", "character.book.closed"),
+            ("translateWithGoogle", "Google Translate", "globe"),
+            ("translateWithBing", "Bing Translator", "globe.americas")
+        ]
+        return specs.compactMap { cmdID, title, icon in
+            guard let cmd = command(withID: cmdID, for: id) else { return nil }
+            return ExtensionCommandItem(id: cmdID, title: title, systemImage: icon, command: cmd)
+        }
     }
 
     func performCommand(_ command: WKWebExtension.Command, for id: String, in tab: BrowserTabAdapter?) {

@@ -77,11 +77,20 @@ struct SettingsView: View {
                     }
                 }
                 Section {
-                    Toggle("Open articles in extension browser", isOn: $settings.defaultOpenInExtensionBrowser)
+                    Toggle("Auto-translate articles in Native Reader", isOn: $settings.autoTranslateInReader)
+                    Stepper(value: $settings.readerFontScale, in: 0.8...1.5, step: 0.1) {
+                        HStack {
+                            Text("Reader Text Size")
+                            Spacer()
+                            Text("\(Int(settings.readerFontScale * 100))%")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Toggle("Open articles in extension browser (fallback)", isOn: $settings.defaultOpenInExtensionBrowser)
                 } header: {
                     Text("Reading")
                 } footer: {
-                    Text("Applies to newly added feeds. Tap ⋯ on any feed row to change or unsubscribe individually.")
+                    Text("Articles open in the Native Immersive Reader with Chrome extensions active inline. Tap Web in the reader bar anytime to view the original webpage.")
                 }
                 Section {
                     Toggle("Auto-grant extension permissions", isOn: $settings.autoGrantExtensionPermissions)

@@ -414,13 +414,8 @@ struct InoreaderWorkspaceView: View {
             )
             .chromaCanvasBackground()
         } else if let article = selectedArticle {
-            let useExtension = article.feed?.preferExtensionBrowser ?? settings.defaultOpenInExtensionBrowser
-            if useExtension, let url = article.resolvedURL {
-                ExtensionBrowserView(target: BrowserTarget(url: url, title: article.title, article: article), isEmbedded: true)
-            } else {
-                ArticleReaderView(article: article)
-                    .id(article.uniqueKey)
-            }
+            NativeArticleReaderView(article: article, isEmbedded: true)
+                .id(article.uniqueKey)
         } else {
             ContentUnavailableView {
                 Label("Select an Article", systemImage: "newspaper")

@@ -326,12 +326,19 @@ struct ArticleListView: View {
         .sheet(isPresented: $showAddFeed) { AddFeedSheet() }
         .sheet(item: $manageGroupTarget) { ManageGroupSheet(target: $0) }
         .chromaBrowserPresentation(item: $browserTarget) { ExtensionBrowserView(target: $0) }
-        .navigationDestination(item: $readerArticle) { ArticleReaderView(article: $0) }
+        .navigationDestination(item: $readerArticle) { NativeArticleReaderView(article: $0) }
         .onAppear {
             guard !hasAppliedLaunchGroup else { return }
             hasAppliedLaunchGroup = true
             if enableGroupSwitcher, let launchGroup = AppSettings.launchValue("--sim-group") {
                 selectedGroup = launchGroup
+            }
+            if let readerQuery = AppSettings.launchValue("--sim-open-reader"),
+               let match = articles.first(where: {
+                   $0.title.localizedCaseInsensitiveContains(readerQuery)
+                   || ($0.feed?.title.localizedCaseInsensitiveContains(readerQuery) ?? false)
+               }) {
+                readerArticle = match
             }
         }
     }
@@ -467,12 +474,7 @@ struct ArticleListView: View {
             selectedArticle.wrappedValue = article
             return
         }
-        let useExtension = article.feed?.preferExtensionBrowser ?? settings.defaultOpenInExtensionBrowser
-        if useExtension, let url = article.resolvedURL {
-            browserTarget = BrowserTarget(url: url, title: article.title, article: article)
-        } else {
-            readerArticle = article
-        }
+        readerArticle = article
     }
 
     private func refresh() async {
