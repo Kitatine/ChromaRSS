@@ -442,7 +442,19 @@ final class ProfileManager {
         return (try? targetContainer.mainContext.fetchCount(FetchDescriptor<Feed>())) ?? 0
     }
 
-    private func container(for profile: FeedProfile) -> ModelContainer {
+    func profile(matching idOrName: String?) -> FeedProfile {
+        let trimmed = idOrName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !trimmed.isEmpty else { return activeProfile }
+        if let byID = profiles.first(where: { $0.id.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            return byID
+        }
+        if let byName = profiles.first(where: { $0.name.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            return byName
+        }
+        return activeProfile
+    }
+
+    func container(for profile: FeedProfile) -> ModelContainer {
         if let cached = containerCache[profile.id] {
             return cached
         }
