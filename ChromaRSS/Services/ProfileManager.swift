@@ -19,6 +19,7 @@ struct FeedProfile: Codable, Identifiable, Hashable, Sendable {
     var icon: String
     var colorName: String
     var avatarFilename: String? = nil
+    var pinnedFeedURLs: [String]? = nil
 
     var isDefault: Bool { id == Self.defaultID }
 
@@ -228,6 +229,35 @@ final class ProfileManager {
                 try? FileManager.default.removeItem(at: fileURL)
             }
         }
+    }
+
+    var activePinnedFeedURLs: [String] {
+        activeProfile.pinnedFeedURLs ?? []
+    }
+
+    func isFeedPinned(_ feedURL: String) -> Bool {
+        activePinnedFeedURLs.contains(feedURL)
+    }
+
+    func togglePin(feedURL: String) {
+        guard let index = profiles.firstIndex(where: { $0.id == activeProfileID }) else { return }
+        var pinned = profiles[index].pinnedFeedURLs ?? []
+        if let existingIdx = pinned.firstIndex(of: feedURL) {
+            pinned.remove(at: existingIdx)
+        } else {
+            pinned.insert(feedURL, at: 0)
+        }
+        profiles[index].pinnedFeedURLs = pinned.isEmpty ? nil : pinned
+        saveProfilesMetadata()
+    }
+
+    func removePin(feedURL: String) {
+        guard let index = profiles.firstIndex(where: { $0.id == activeProfileID }),
+              var pinned = profiles[index].pinnedFeedURLs,
+              let existingIdx = pinned.firstIndex(of: feedURL) else { return }
+        pinned.remove(at: existingIdx)
+        profiles[index].pinnedFeedURLs = pinned.isEmpty ? nil : pinned
+        saveProfilesMetadata()
     }
 
     func avatarImage(for profile: FeedProfile) -> Image? {
@@ -464,6 +494,15 @@ final class ProfileManager {
 
         if let seedSpec = AppSettings.launchValue("--sim-seed-profile-feed", in: args) {
             seedSimulatorFeed(spec: seedSpec)
+        }
+
+        if let pinQuery = AppSettings.launchValue("--sim-pin-feed", in: args) {
+            let feeds = (try? activeContainer.mainContext.fetch(FetchDescriptor<Feed>(sortBy: [SortDescriptor(\.title)]))) ?? []
+            if let match = feeds.first(where: {
+                $0.title.localizedCaseInsensitiveContains(pinQuery) || $0.feedURL.localizedCaseInsensitiveContains(pinQuery)
+            }), !isFeedPinned(match.feedURL) {
+                togglePin(feedURL: match.feedURL)
+            }
         }
 
         if args.contains("--sim-open-profiles") {

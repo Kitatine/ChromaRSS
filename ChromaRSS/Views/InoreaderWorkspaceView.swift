@@ -30,6 +30,8 @@ struct InoreaderWorkspaceView: View {
     @State private var selectedArticle: Article?
     @State private var showAddFeed = false
     @State private var manageGroupTarget: ManageGroupTarget?
+    @State private var propertiesFeed: Feed?
+    @State private var chooseFolderFeed: Feed?
     @State private var collapsedFolders: Set<String> = []
 
     var body: some View {
@@ -54,6 +56,12 @@ struct InoreaderWorkspaceView: View {
             }
         }
         .sheet(item: $manageGroupTarget) { ManageGroupSheet(target: $0) }
+        .sheet(item: $propertiesFeed) { feed in
+            FeedPropertiesSheet(feed: feed) { target in
+                deleteSidebarFeed(target)
+            }
+        }
+        .sheet(item: $chooseFolderFeed) { ChooseFeedFolderSheet(feed: $0) }
         .sheet(item: $m.optionsRequest) { request in
             ExtensionOptionsSheet(extensionContext: request.context)
         }
@@ -148,10 +156,22 @@ struct InoreaderWorkspaceView: View {
                         }
 
                         if !isCollapsed {
-                            ForEach(folderFeeds) { feed in
+                            let pinnedSet = Set(profileManager.activePinnedFeedURLs)
+                            let sortedFolderFeeds = folderFeeds.sorted { lhs, rhs in
+                                let lPinned = pinnedSet.contains(lhs.feedURL)
+                                let rPinned = pinnedSet.contains(rhs.feedURL)
+                                if lPinned != rPinned { return lPinned }
+                                return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+                            }
+                            ForEach(sortedFolderFeeds) { feed in
                                 HStack(spacing: ChromaSpacing.xs) {
                                     FeedAvatarView(title: feed.title, siteURL: feed.siteURL, feedURL: feed.feedURL, iconURL: feed.iconURL, size: 20)
                                     Text(feed.title).lineLimit(1)
+                                    if pinnedSet.contains(feed.feedURL) {
+                                        Image(systemName: "pin.fill")
+                                            .font(.caption2)
+                                            .foregroundStyle(ChromaPalette.starAmber)
+                                    }
                                     Spacer()
                                     if feed.unreadCount > 0 {
                                         Text("\(feed.unreadCount)")
@@ -170,32 +190,37 @@ struct InoreaderWorkspaceView: View {
                                     }
                                 }
                                 .contextMenu {
+                                    let isPinned = pinnedSet.contains(feed.feedURL)
+                                    Button {
+                                        profileManager.togglePin(feedURL: feed.feedURL)
+                                    } label: {
+                                        Label(isPinned ? "Unpin" : "Pin to Top", systemImage: isPinned ? "pin.slash" : "pin")
+                                    }
+                                    Button {
+                                        chooseFolderFeed = feed
+                                    } label: {
+                                        Label("Choose Folder…", systemImage: "folder.badge.gearshape")
+                                    }
+                                    Button {
+                                        propertiesFeed = feed
+                                    } label: {
+                                        Label("Feed Properties…", systemImage: "info.circle")
+                                    }
+                                    Button {
+                                        ChromaClipboard.copy(feed.feedURL)
+                                    } label: {
+                                        Label("Copy RSS URL", systemImage: "doc.on.doc")
+                                    }
+                                    if let shareURL = URL(string: feed.feedURL) {
+                                        ShareLink(item: shareURL, subject: Text(feed.title)) {
+                                            Label("Share Feed…", systemImage: "square.and.arrow.up")
+                                        }
+                                    }
+                                    Divider()
                                     Button {
                                         Task { try? await sync.refresh(feed: feed, in: modelContext) }
                                     } label: {
                                         Label("Refresh Feed", systemImage: "arrow.clockwise")
-                                    }
-                                    Menu("Move to Group", systemImage: "folder") {
-                                        ForEach(FeedGrouping.existingFolderNames(from: feeds), id: \.self) { folderName in
-                                            Button {
-                                                feed.folderName = folderName
-                                                try? modelContext.save()
-                                            } label: {
-                                                if feed.folderName?.nilIfEmpty == folderName {
-                                                    Label(folderName, systemImage: "checkmark")
-                                                } else {
-                                                    Text(folderName)
-                                                }
-                                            }
-                                        }
-                                        Divider()
-                                        Button("Ungrouped") {
-                                            feed.folderName = nil
-                                            try? modelContext.save()
-                                        }
-                                        Button("New Group…") {
-                                            manageGroupTarget = .createNew
-                                        }
                                     }
                                     Button {
                                         feed.preferExtensionBrowser.toggle()
@@ -208,7 +233,7 @@ struct InoreaderWorkspaceView: View {
                                     Button(role: .destructive) {
                                         deleteSidebarFeed(feed)
                                     } label: {
-                                        Label("Delete Feed", systemImage: "trash")
+                                        Label("Unfollow", systemImage: "trash")
                                     }
                                 }
                             }
@@ -327,6 +352,7 @@ struct InoreaderWorkspaceView: View {
         if selectedArticle?.feedURL == feed.feedURL {
             selectedArticle = nil
         }
+        profileManager.removePin(feedURL: feed.feedURL)
         modelContext.delete(feed)
         try? modelContext.save()
     }

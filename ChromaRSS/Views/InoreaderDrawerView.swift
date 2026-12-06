@@ -2,7 +2,7 @@ import SwiftUI
 import SwiftData
 
 /// Inoreader-inspired slide-out sidebar drawer with profile switcher, smart streams,
-/// collapsible folder accordions, feed unread badges, and quick edit/subscribe controls.
+/// pinned feeds, collapsible folder accordions, and right-swipe 6-action feed controls.
 struct InoreaderDrawerView: View {
     @Binding var selection: WorkspaceSidebarItem
     @Binding var isPresented: Bool
@@ -23,8 +23,16 @@ struct InoreaderDrawerView: View {
     @State private var isProfileDropdownOpen = false
     @State private var collapsedFolders: Set<String> = []
     @State private var isEditingFeeds = false
+    @State private var expandedActionFeedURL: String?
+    @State private var draggingFeedURL: String?
+    @State private var dragFeedOffset: CGFloat = 0
+
     @State private var showAddFeed = false
     @State private var manageGroupTarget: ManageGroupTarget?
+    @State private var propertiesFeed: Feed?
+    @State private var chooseFolderFeed: Feed?
+    @State private var pendingUnfollowFeed: Feed?
+    @State private var toastMessage: String?
     @State private var hasAppliedLaunchArgs = false
 
     private var isDark: Bool {
@@ -67,6 +75,9 @@ struct InoreaderDrawerView: View {
         let groups = Dictionary(grouping: feeds) { FeedGrouping.folderName(for: $0) }
         let sortedFolders = groups.keys.sorted()
         let stats = computeStats()
+        let pinnedURLs = profileManager.activePinnedFeedURLs
+        let pinnedSet = Set(pinnedURLs)
+        let pinnedFeeds = pinnedURLs.compactMap { url in feeds.first(where: { $0.feedURL == url }) }
 
         VStack(spacing: 0) {
             profileHeader
@@ -87,6 +98,10 @@ struct InoreaderDrawerView: View {
 
                     feedsSectionHeader
 
+                    if !pinnedFeeds.isEmpty {
+                        pinnedSection(pinnedFeeds: pinnedFeeds, unreadByFeedURL: stats.unreadByFeedURL)
+                    }
+
                     if feeds.isEmpty {
                         Button {
                             showAddFeed = true
@@ -105,10 +120,17 @@ struct InoreaderDrawerView: View {
                         .buttonStyle(.plain)
                     } else {
                         ForEach(sortedFolders, id: \.self) { folder in
+                            let folderFeeds = (groups[folder] ?? []).sorted { lhs, rhs in
+                                let lhsPinned = pinnedSet.contains(lhs.feedURL)
+                                let rhsPinned = pinnedSet.contains(rhs.feedURL)
+                                if lhsPinned != rhsPinned { return lhsPinned }
+                                return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+                            }
                             folderAccordion(
                                 folder: folder,
-                                folderFeeds: groups[folder] ?? [],
-                                unreadByFeedURL: stats.unreadByFeedURL
+                                folderFeeds: folderFeeds,
+                                unreadByFeedURL: stats.unreadByFeedURL,
+                                pinnedSet: pinnedSet
                             )
                         }
                     }
@@ -145,9 +167,47 @@ struct InoreaderDrawerView: View {
                 .frame(width: 0.5)
                 .ignoresSafeArea()
         }
+        .overlay(alignment: .bottom) {
+            if let toastMessage {
+                Text(toastMessage)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(Color.black.opacity(0.84), in: Capsule())
+                    .padding(.bottom, ChromaSpacing.m)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
         .shadow(color: Color.black.opacity(isDark ? 0.45 : 0.16), radius: 22, x: 6, y: 0)
         .sheet(isPresented: $showAddFeed) { AddFeedSheet() }
         .sheet(item: $manageGroupTarget) { ManageGroupSheet(target: $0) }
+        .sheet(item: $propertiesFeed) { feed in
+            FeedPropertiesSheet(feed: feed) { target in
+                performUnfollow(target)
+            }
+        }
+        .sheet(item: $chooseFolderFeed) { feed in
+            ChooseFeedFolderSheet(feed: feed)
+        }
+        .alert(
+            "Unfollow Feed?",
+            isPresented: Binding(
+                get: { pendingUnfollowFeed != nil },
+                set: { if !$0 { pendingUnfollowFeed = nil } }
+            ),
+            presenting: pendingUnfollowFeed
+        ) { feed in
+            Button("Unfollow \"\(feed.title)\"", role: .destructive) {
+                performUnfollow(feed)
+                pendingUnfollowFeed = nil
+            }
+            Button("Cancel", role: .cancel) {
+                pendingUnfollowFeed = nil
+            }
+        } message: { feed in
+            Text("This removes \"\(feed.title)\" and its cached articles from \(profileManager.activeProfile.name).")
+        }
         .onAppear {
             guard !hasAppliedLaunchArgs else { return }
             hasAppliedLaunchArgs = true
@@ -158,10 +218,21 @@ struct InoreaderDrawerView: View {
                let feed = feeds.first(where: { $0.feedURL == url }) {
                 collapsedFolders.remove(FeedGrouping.folderName(for: feed))
             }
+            if let query = AppSettings.launchValue("--sim-expand-feed-actions"),
+               let match = feeds.first(where: {
+                   $0.title.localizedCaseInsensitiveContains(query) || $0.feedURL.localizedCaseInsensitiveContains(query)
+               }) {
+                let folder = FeedGrouping.folderName(for: match)
+                if profileManager.isFeedPinned(match.feedURL) && collapsedFolders.contains(folder) {
+                    expandedActionFeedURL = "pinned:\(match.feedURL)"
+                } else {
+                    collapsedFolders.remove(folder)
+                    expandedActionFeedURL = match.feedURL
+                }
+            }
         }
     }
 
-    @ViewBuilder
     private var drawerBackground: some View {
         (surfaceStyle == .solid ? drawerFill : drawerFill.opacity(isDark ? 0.96 : 0.94))
             .ignoresSafeArea()
@@ -404,10 +475,42 @@ struct InoreaderDrawerView: View {
         .padding(.vertical, ChromaSpacing.xs)
     }
 
+    private func pinnedSection(pinnedFeeds: [Feed], unreadByFeedURL: [String: Int]) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: ChromaSpacing.xs) {
+                Image(systemName: "pin.fill")
+                    .font(.caption.bold())
+                    .foregroundStyle(ChromaPalette.starAmber)
+                Text("Pinned")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .textCase(.uppercase)
+                Spacer()
+            }
+            .padding(.horizontal, ChromaSpacing.m)
+            .padding(.top, 4)
+            .padding(.bottom, 4)
+
+            ForEach(pinnedFeeds) { feed in
+                feedRow(
+                    feed,
+                    unreadCount: unreadByFeedURL[feed.feedURL] ?? 0,
+                    rowKey: "pinned:\(feed.feedURL)",
+                    showPinBadge: false
+                )
+            }
+
+            Divider()
+                .opacity(isDark ? 0.28 : 0.45)
+                .padding(.top, 4)
+        }
+    }
+
     private func folderAccordion(
         folder: String,
         folderFeeds: [Feed],
-        unreadByFeedURL: [String: Int]
+        unreadByFeedURL: [String: Int],
+        pinnedSet: Set<String>
     ) -> some View {
         let folderUnread = folderFeeds.reduce(0) { $0 + (unreadByFeedURL[$1.feedURL] ?? 0) }
         let isCollapsed = collapsedFolders.contains(folder)
@@ -492,7 +595,12 @@ struct InoreaderDrawerView: View {
 
             if !isCollapsed {
                 ForEach(folderFeeds) { feed in
-                    feedRow(feed, unreadCount: unreadByFeedURL[feed.feedURL] ?? 0)
+                    feedRow(
+                        feed,
+                        unreadCount: unreadByFeedURL[feed.feedURL] ?? 0,
+                        rowKey: feed.feedURL,
+                        showPinBadge: pinnedSet.contains(feed.feedURL)
+                    )
                 }
             }
 
@@ -501,105 +609,324 @@ struct InoreaderDrawerView: View {
         }
     }
 
-    private func feedRow(_ feed: Feed, unreadCount: Int) -> some View {
+    private func feedRow(
+        _ feed: Feed,
+        unreadCount: Int,
+        rowKey: String,
+        showPinBadge: Bool
+    ) -> some View {
         let isSelected = selection == .feed(feed.feedURL)
+        let isActionsOpen = expandedActionFeedURL == rowKey
+        let isDraggingThis = draggingFeedURL == rowKey
+        let currentOffset = isDraggingThis ? dragFeedOffset : 0
 
-        return HStack(spacing: 0) {
-            Rectangle()
-                .fill(isSelected ? accent.color : Color.clear)
-                .frame(width: 4)
-
-            HStack(spacing: ChromaSpacing.s) {
-                if isEditingFeeds {
-                    Button(role: .destructive) {
-                        deleteFeed(feed)
-                    } label: {
-                        Image(systemName: "minus.circle.fill")
-                            .font(.body)
-                            .foregroundStyle(ChromaPalette.coral)
+        return VStack(spacing: 0) {
+            ZStack(alignment: .leading) {
+                if currentOffset > 6 {
+                    HStack(spacing: 4) {
+                        Image(systemName: "ellipsis.circle.fill")
+                        Text("Actions")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Delete \(feed.title)")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(accent.color)
+                    .padding(.leading, 12)
+                    .opacity(min(1.0, Double(currentOffset / 34.0)))
                 }
 
-                Button {
-                    selectAndClose(.feed(feed.feedURL))
-                } label: {
+                HStack(spacing: 0) {
+                    Rectangle()
+                        .fill(isSelected ? accent.color : Color.clear)
+                        .frame(width: 4)
+
                     HStack(spacing: ChromaSpacing.s) {
-                        FeedAvatarView(
-                            title: feed.title,
-                            siteURL: feed.siteURL,
-                            feedURL: feed.feedURL,
-                            iconURL: feed.iconURL,
-                            size: 26
-                        )
-                        Text(feed.title)
-                            .font(.subheadline.weight(isSelected ? .semibold : .regular))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        Spacer(minLength: 0)
-                        if unreadCount > 0 {
-                            Text(formattedCount(unreadCount))
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(accent.color)
+                        if isEditingFeeds {
+                            Button(role: .destructive) {
+                                pendingUnfollowFeed = feed
+                            } label: {
+                                Image(systemName: "minus.circle.fill")
+                                    .font(.body)
+                                    .foregroundStyle(ChromaPalette.coral)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Unfollow \(feed.title)")
+                        }
+
+                        Button {
+                            selectAndClose(.feed(feed.feedURL))
+                        } label: {
+                            HStack(spacing: ChromaSpacing.s) {
+                                FeedAvatarView(
+                                    title: feed.title,
+                                    siteURL: feed.siteURL,
+                                    feedURL: feed.feedURL,
+                                    iconURL: feed.iconURL,
+                                    size: 26
+                                )
+                                Text(feed.title)
+                                    .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+
+                                if showPinBadge {
+                                    Image(systemName: "pin.fill")
+                                        .font(.caption2)
+                                        .foregroundStyle(ChromaPalette.starAmber)
+                                }
+
+                                Spacer(minLength: 0)
+
+                                if unreadCount > 0 {
+                                    Text(formattedCount(unreadCount))
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(accent.color)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        if isEditingFeeds || isActionsOpen {
+                            Button {
+                                withAnimation(.snappy(duration: 0.22)) {
+                                    expandedActionFeedURL = isActionsOpen ? nil : rowKey
+                                }
+                            } label: {
+                                Image(systemName: isActionsOpen ? "xmark.circle.fill" : "ellipsis.circle")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(isActionsOpen ? "Close Feed Actions" : "Show Feed Actions")
                         }
                     }
-                    .contentShape(Rectangle())
+                    .padding(.leading, showPinBadge || isEditingFeeds ? 18 : 22)
+                    .padding(.trailing, ChromaSpacing.m)
+                    .padding(.vertical, 9)
                 }
-                .buttonStyle(.plain)
-            }
-            .padding(.leading, 22)
-            .padding(.trailing, ChromaSpacing.m)
-            .padding(.vertical, 9)
-        }
-        .background(isSelected ? accent.color.opacity(isDark ? 0.16 : 0.11) : Color.clear)
-        .contextMenu {
-            Button {
-                Task { try? await sync.refresh(feed: feed, in: modelContext) }
-            } label: {
-                Label("Refresh Feed", systemImage: "arrow.clockwise")
-            }
-            Menu("Move to Group", systemImage: "folder") {
-                ForEach(FeedGrouping.existingFolderNames(from: feeds), id: \.self) { folderName in
-                    Button {
-                        feed.folderName = folderName
-                        try? modelContext.save()
-                    } label: {
-                        if feed.folderName?.nilIfEmpty == folderName {
-                            Label(folderName, systemImage: "checkmark")
-                        } else {
-                            Text(folderName)
-                        }
-                    }
-                }
-                Divider()
-                Button("Ungrouped") {
-                    feed.folderName = nil
-                    try? modelContext.save()
-                }
-                Button("New Group…") {
-                    manageGroupTarget = .createNew
-                }
-            }
-            Button {
-                feed.preferExtensionBrowser.toggle()
-                try? modelContext.save()
-            } label: {
-                Label(
-                    feed.preferExtensionBrowser ? "Open in Reader Instead" : "Open in Extension Browser",
-                    systemImage: feed.preferExtensionBrowser ? "doc.text" : "puzzlepiece.extension"
+                .background(
+                    isActionsOpen
+                        ? accent.color.opacity(isDark ? 0.18 : 0.12)
+                        : (isSelected ? accent.color.opacity(isDark ? 0.16 : 0.11) : Color.clear)
                 )
+                .offset(x: currentOffset)
             }
-            Divider()
-            Button(role: .destructive) {
-                deleteFeed(feed)
-            } label: {
-                Label("Delete Feed", systemImage: "trash")
+            .contentShape(Rectangle())
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 16, coordinateSpace: .local)
+                    .onChanged { value in
+                        let dx = value.translation.width
+                        let dy = value.translation.height
+                        guard abs(dx) > abs(dy) * 1.4 else { return }
+                        if dx > 0 {
+                            draggingFeedURL = rowKey
+                            dragFeedOffset = min(56, dx * 0.65)
+                        }
+                    }
+                    .onEnded { value in
+                        let dx = value.translation.width
+                        let dy = value.translation.height
+                        let isHorizontal = abs(dx) > abs(dy) * 1.4
+                        withAnimation(.snappy(duration: 0.24)) {
+                            if isHorizontal && dx > 38 {
+                                expandedActionFeedURL = rowKey
+                            } else if isHorizontal && dx < -35 && expandedActionFeedURL == rowKey {
+                                expandedActionFeedURL = nil
+                            }
+                            dragFeedOffset = 0
+                            draggingFeedURL = nil
+                        }
+                    }
+            )
+            .contextMenu {
+                feedContextMenu(feed)
+            }
+
+            if isActionsOpen {
+                feedActionTray(for: feed)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
     }
 
+    private func feedActionTray(for feed: Feed) -> some View {
+        let isPinned = profileManager.isFeedPinned(feed.feedURL)
+        let columns = [
+            GridItem(.flexible(), spacing: 8),
+            GridItem(.flexible(), spacing: 8),
+            GridItem(.flexible(), spacing: 8)
+        ]
+
+        return LazyVGrid(columns: columns, spacing: 8) {
+            trayActionButton(
+                title: isPinned ? "Unpin" : "Pin",
+                systemImage: isPinned ? "pin.slash.fill" : "pin.fill",
+                tint: isPinned ? ChromaPalette.starAmber : accent.color
+            ) {
+                withAnimation(.snappy(duration: 0.22)) {
+                    profileManager.togglePin(feedURL: feed.feedURL)
+                    expandedActionFeedURL = nil
+                }
+                showToast(isPinned ? "Unpinned \(feed.title)" : "Pinned to top")
+            }
+
+            trayActionButton(
+                title: "Folders",
+                systemImage: "folder.badge.gearshape",
+                tint: accent.color
+            ) {
+                expandedActionFeedURL = nil
+                chooseFolderFeed = feed
+            }
+
+            trayActionButton(
+                title: "Properties",
+                systemImage: "info.circle",
+                tint: accent.color
+            ) {
+                expandedActionFeedURL = nil
+                propertiesFeed = feed
+            }
+
+            trayActionButton(
+                title: "Copy URL",
+                systemImage: "doc.on.doc",
+                tint: ChromaPalette.teal
+            ) {
+                ChromaClipboard.copy(feed.feedURL)
+                withAnimation(.snappy(duration: 0.2)) {
+                    expandedActionFeedURL = nil
+                }
+                showToast("Copied RSS URL")
+            }
+
+            if let shareURL = URL(string: feed.feedURL) {
+                ShareLink(item: shareURL, subject: Text(feed.title)) {
+                    trayActionLabel(title: "Share", systemImage: "square.and.arrow.up", tint: ChromaPalette.emerald)
+                }
+                .buttonStyle(.plain)
+            } else {
+                trayActionButton(title: "Share", systemImage: "square.and.arrow.up", tint: .secondary) {}
+                    .disabled(true)
+            }
+
+            trayActionButton(
+                title: "Unfollow",
+                systemImage: "trash",
+                tint: ChromaPalette.coral
+            ) {
+                expandedActionFeedURL = nil
+                pendingUnfollowFeed = feed
+            }
+        }
+        .padding(.horizontal, ChromaSpacing.m)
+        .padding(.vertical, 10)
+        .background(isDark ? Color.white.opacity(0.05) : Color.black.opacity(0.035))
+        .overlay(alignment: .bottom) {
+            Divider().opacity(isDark ? 0.35 : 0.5)
+        }
+    }
+
+    private func trayActionButton(
+        title: String,
+        systemImage: String,
+        tint: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            trayActionLabel(title: title, systemImage: systemImage, tint: tint)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func trayActionLabel(title: String, systemImage: String, tint: Color) -> some View {
+        VStack(spacing: 5) {
+            Image(systemName: systemImage)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(tint)
+            Text(title)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
+        .background(
+            isDark ? Color.white.opacity(0.07) : Color.white.opacity(0.78),
+            in: RoundedRectangle(cornerRadius: ChromaRadius.m)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: ChromaRadius.m)
+                .strokeBorder(isDark ? Color.white.opacity(0.09) : theme.borderColor, lineWidth: 0.75)
+        )
+    }
+
+    @ViewBuilder
+    private func feedContextMenu(_ feed: Feed) -> some View {
+        let isPinned = profileManager.isFeedPinned(feed.feedURL)
+        Button {
+            withAnimation(.snappy(duration: 0.2)) {
+                profileManager.togglePin(feedURL: feed.feedURL)
+            }
+            showToast(isPinned ? "Unpinned \(feed.title)" : "Pinned to top")
+        } label: {
+            Label(isPinned ? "Unpin" : "Pin to Top", systemImage: isPinned ? "pin.slash" : "pin")
+        }
+
+        Button {
+            chooseFolderFeed = feed
+        } label: {
+            Label("Choose Folder…", systemImage: "folder.badge.gearshape")
+        }
+
+        Button {
+            propertiesFeed = feed
+        } label: {
+            Label("Feed Properties…", systemImage: "info.circle")
+        }
+
+        Button {
+            ChromaClipboard.copy(feed.feedURL)
+            showToast("Copied RSS URL")
+        } label: {
+            Label("Copy RSS URL", systemImage: "doc.on.doc")
+        }
+
+        if let shareURL = URL(string: feed.feedURL) {
+            ShareLink(item: shareURL, subject: Text(feed.title)) {
+                Label("Share Feed…", systemImage: "square.and.arrow.up")
+            }
+        }
+
+        Divider()
+
+        Button {
+            Task { try? await sync.refresh(feed: feed, in: modelContext) }
+        } label: {
+            Label("Refresh Feed", systemImage: "arrow.clockwise")
+        }
+
+        Button {
+            feed.preferExtensionBrowser.toggle()
+            try? modelContext.save()
+        } label: {
+            Label(
+                feed.preferExtensionBrowser ? "Open in Reader Instead" : "Open in Extension Browser",
+                systemImage: feed.preferExtensionBrowser ? "doc.text" : "puzzlepiece.extension"
+            )
+        }
+
+        Divider()
+
+        Button(role: .destructive) {
+            pendingUnfollowFeed = feed
+        } label: {
+            Label("Unfollow", systemImage: "trash")
+        }
+    }
+
     private func selectAndClose(_ item: WorkspaceSidebarItem) {
+        expandedActionFeedURL = nil
         selection = item
         withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
             isPresented = false
@@ -607,20 +934,41 @@ struct InoreaderDrawerView: View {
     }
 
     private func closeAndRun(_ action: @escaping () -> Void) {
+        expandedActionFeedURL = nil
         withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
             isPresented = false
         }
         action()
     }
 
-    private func deleteFeed(_ feed: Feed) {
+    private func performUnfollow(_ feed: Feed) {
         let deletedURL = feed.feedURL
+        let feedTitle = feed.title
         withAnimation(.snappy(duration: 0.2)) {
+            if expandedActionFeedURL == deletedURL || expandedActionFeedURL == "pinned:\(deletedURL)" {
+                expandedActionFeedURL = nil
+            }
             if selection == .feed(deletedURL) {
                 selection = .all
             }
+            profileManager.removePin(feedURL: deletedURL)
             modelContext.delete(feed)
             try? modelContext.save()
+        }
+        showToast("Unfollowed \(feedTitle)")
+    }
+
+    private func showToast(_ message: String) {
+        withAnimation(.snappy(duration: 0.2)) {
+            toastMessage = message
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(1.8))
+            withAnimation(.snappy(duration: 0.2)) {
+                if toastMessage == message {
+                    toastMessage = nil
+                }
+            }
         }
     }
 
