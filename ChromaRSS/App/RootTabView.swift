@@ -3,11 +3,12 @@ import SwiftUI
 struct RootTabView: View {
     @Environment(AppSettings.self) private var settings
     @Environment(ExtensionManager.self) private var manager
+    @Environment(ProfileManager.self) private var profileManager
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @State private var selectedTab: String = AppSettings.launchValue("--sim-tab") ?? "stream"
 
     var body: some View {
         @Bindable var m = manager
+        @Bindable var p = profileManager
         Group {
             #if os(macOS)
             InoreaderWorkspaceView()
@@ -25,6 +26,9 @@ struct RootTabView: View {
             }
             #endif
         }
+        .sheet(item: $p.presentedSheetMode) { mode in
+            ManageProfilesSheet(initialMode: mode)
+        }
         .environment(\.chromaTheme, settings.readerTheme)
         .environment(\.chromaHeadlineDesign, settings.headlineDesign)
         .environment(\.chromaSurfaceStyle, settings.surfaceStyle)
@@ -34,7 +38,8 @@ struct RootTabView: View {
     }
 
     private var compactTabs: some View {
-        TabView(selection: $selectedTab) {
+        @Bindable var p = profileManager
+        return TabView(selection: $p.activeTab) {
             Tab("Stream", systemImage: "newspaper.fill", value: "stream") {
                 NavigationStack {
                     ArticleListView(

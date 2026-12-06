@@ -6,6 +6,7 @@ struct SettingsView: View {
     @Environment(AppSettings.self) private var settings
     @Environment(ExtensionManager.self) private var manager
     @Environment(FeedSyncService.self) private var sync
+    @Environment(ProfileManager.self) private var profileManager
     @Environment(\.chromaTheme) private var theme
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \Feed.title) private var feeds: [Feed]
@@ -19,6 +20,47 @@ struct SettingsView: View {
         @Bindable var settings = settings
         NavigationStack {
             Form {
+                Section {
+                    HStack(spacing: ChromaSpacing.s) {
+                        ZStack {
+                            Circle()
+                                .fill(profileManager.activeProfile.accentStyle.color.opacity(0.18))
+                                .frame(width: 34, height: 34)
+                            Image(systemName: profileManager.activeProfile.icon)
+                                .foregroundStyle(profileManager.activeProfile.accentStyle.color)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(profileManager.activeProfile.name)
+                                    .font(.headline)
+                                Text("Active")
+                                    .font(.caption2.bold())
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(profileManager.activeProfile.accentStyle.color, in: Capsule())
+                            }
+                            Text("\(feeds.count) feed(s) in this profile · \(profileManager.profiles.count) profile(s) total")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Button {
+                        profileManager.presentedSheetMode = .manage
+                    } label: {
+                        Label("Switch or Manage Profiles…", systemImage: "person.2.fill")
+                    }
+                    Button {
+                        profileManager.presentedSheetMode = .createBlank
+                    } label: {
+                        Label("New Blank Profile…", systemImage: "person.crop.circle.badge.plus")
+                    }
+                } header: {
+                    Text("Reading Profiles")
+                } footer: {
+                    Text("Each profile has its own separate feeds and folders. Chrome extensions stay shared across all profiles.")
+                }
+
                 Section("Surface Material & Accent") {
                     surfaceStyleStudio(settings: settings)
                     accentColorStudio(settings: settings)

@@ -101,24 +101,26 @@ final class FeedSyncService {
         lastError = failures > 0 ? "\(failures) feed(s) failed to refresh." : nil
     }
 
-    func bootstrapFeedsIfNeeded(settings: AppSettings, in context: ModelContext) async {
-        let deadURL = "http://www.aaronsw.com/2002/feeds/pgessays.rss"
-        if let deadFeed = try? fetchFeed(url: deadURL, in: context), deadFeed.articles.isEmpty {
-            context.delete(deadFeed)
-            let replacementURL = "https://daringfireball.net/feeds/main"
-            if (try? fetchFeed(url: replacementURL, in: context)) ?? nil == nil {
-                context.insert(Feed(
-                    feedURL: replacementURL,
-                    title: "Daring Fireball",
-                    folderName: "Tech",
-                    preferExtensionBrowser: settings.defaultOpenInExtensionBrowser
-                ))
+    func bootstrapFeedsIfNeeded(settings: AppSettings, allowStarterSeed: Bool = true, in context: ModelContext) async {
+        if allowStarterSeed {
+            let deadURL = "http://www.aaronsw.com/2002/feeds/pgessays.rss"
+            if let deadFeed = try? fetchFeed(url: deadURL, in: context), deadFeed.articles.isEmpty {
+                context.delete(deadFeed)
+                let replacementURL = "https://daringfireball.net/feeds/main"
+                if (try? fetchFeed(url: replacementURL, in: context)) ?? nil == nil {
+                    context.insert(Feed(
+                        feedURL: replacementURL,
+                        title: "Daring Fireball",
+                        folderName: "Tech",
+                        preferExtensionBrowser: settings.defaultOpenInExtensionBrowser
+                    ))
+                }
+                try? context.save()
             }
-            try? context.save()
         }
 
         let feeds = (try? context.fetch(FetchDescriptor<Feed>())) ?? []
-        if feeds.isEmpty && !settings.hasSeededStarterFeeds {
+        if allowStarterSeed && feeds.isEmpty && !settings.hasSeededStarterFeeds {
             settings.hasSeededStarterFeeds = true
             await addStarterFeeds(preferExtensionBrowser: settings.defaultOpenInExtensionBrowser, in: context)
         } else if !feeds.isEmpty {

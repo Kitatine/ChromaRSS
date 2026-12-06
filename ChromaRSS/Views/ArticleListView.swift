@@ -27,6 +27,7 @@ struct ArticleListView: View {
     @Environment(\.chromaTheme) private var theme
     @Environment(FeedSyncService.self) private var sync
     @Environment(AppSettings.self) private var settings
+    @Environment(ProfileManager.self) private var profileManager
     @Query private var articles: [Article]
     @Query(sort: \Feed.title) private var allFeeds: [Feed]
 
@@ -242,6 +243,11 @@ struct ArticleListView: View {
         .searchable(text: $search, prompt: "Search articles")
         .refreshable { await refresh() }
         .toolbar {
+            if enableGroupSwitcher {
+                ToolbarItem(placement: .chromaLeading) {
+                    ProfileSwitcherButton()
+                }
+            }
             ToolbarItemGroup(placement: .chromaTrailing) {
                 Button("Add Feed", systemImage: "plus") { showAddFeed = true }
                     .labelStyle(.iconOnly)
@@ -398,10 +404,13 @@ struct ArticleListView: View {
         } else if !search.isEmpty {
             ContentUnavailableView.search
         } else if showEmptyStarterButton && scopedArticles.isEmpty {
+            let activeProfile = profileManager.activeProfile
             ContentUnavailableView {
-                Label("Your Stream is Empty", systemImage: "newspaper")
+                Label("\(activeProfile.name) is Empty", systemImage: activeProfile.isDefault ? "newspaper" : activeProfile.icon)
             } description: {
-                Text("Load starter feeds—including tech blogs and foreign-language sites—to start reading with Chrome extensions.")
+                Text(activeProfile.isDefault
+                     ? "Load starter feeds—including tech blogs and foreign-language sites—to start reading with Chrome extensions."
+                     : "This profile has completely separate feeds and groups. Subscribe to feeds to start building it.")
             } actions: {
                 VStack(spacing: ChromaSpacing.xs) {
                     Button("Subscribe to URL…") {

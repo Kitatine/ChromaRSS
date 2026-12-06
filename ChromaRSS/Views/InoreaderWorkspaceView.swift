@@ -21,6 +21,7 @@ struct InoreaderWorkspaceView: View {
     @Environment(AppSettings.self) private var settings
     @Environment(ExtensionManager.self) private var manager
     @Environment(FeedSyncService.self) private var sync
+    @Environment(ProfileManager.self) private var profileManager
 
     @Query(sort: \Feed.title) private var feeds: [Feed]
     @Query(sort: \Article.sortDate, order: .reverse) private var allArticles: [Article]
@@ -239,6 +240,28 @@ struct InoreaderWorkspaceView: View {
             }
 
             Section("Workspace") {
+                Button {
+                    profileManager.presentedSheetMode = .manage
+                } label: {
+                    HStack {
+                        Label {
+                            Text("Profile: \(profileManager.activeProfile.name)")
+                        } icon: {
+                            Image(systemName: profileManager.activeProfile.icon)
+                                .foregroundStyle(profileManager.activeProfile.accentStyle.color)
+                        }
+                        Spacer()
+                        Text("\(profileManager.profiles.count)")
+                            .font(.caption.bold())
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(theme.elevatedColor, in: Capsule())
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
                 sidebarBadgeRow(
                     title: "Chrome Plugins",
                     systemImage: "puzzlepiece.extension.fill",
@@ -254,6 +277,9 @@ struct InoreaderWorkspaceView: View {
         }
         .navigationTitle("ChromaRSS")
         .toolbar {
+            ToolbarItem(placement: .chromaLeading) {
+                ProfileSwitcherButton()
+            }
             ToolbarItem(placement: .chromaTrailing) {
                 Button("Add Feed", systemImage: "plus") { showAddFeed = true }
                     .labelStyle(.iconOnly)

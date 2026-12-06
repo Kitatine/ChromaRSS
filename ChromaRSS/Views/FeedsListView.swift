@@ -7,6 +7,7 @@ struct FeedsListView: View {
     @Environment(\.chromaAccent) private var accent
     @Environment(FeedSyncService.self) private var sync
     @Environment(AppSettings.self) private var settings
+    @Environment(ProfileManager.self) private var profileManager
 
     @Query(sort: \Feed.title) private var feeds: [Feed]
     @Query(sort: \Article.sortDate, order: .reverse) private var allArticles: [Article]
@@ -35,7 +36,13 @@ struct FeedsListView: View {
             .navigationTitle("Library")
             .toolbar {
                 ToolbarItem(placement: .chromaLeading) {
-                    if sync.isRefreshing { ProgressView() }
+                    HStack(spacing: ChromaSpacing.xs) {
+                        ProfileSwitcherButton()
+                        if sync.isRefreshing {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                    }
                 }
                 ToolbarItemGroup(placement: .chromaTrailing) {
                     AppearanceMenuButton()
@@ -94,19 +101,29 @@ struct FeedsListView: View {
     }
 
     private var emptyState: some View {
-        ScrollView {
+        let activeProfile = profileManager.activeProfile
+        return ScrollView {
             VStack(spacing: ChromaSpacing.l) {
                 VStack(spacing: ChromaSpacing.s) {
-                    Image(systemName: "dot.radiowaves.up.forward")
+                    Image(systemName: activeProfile.isDefault ? "dot.radiowaves.up.forward" : activeProfile.icon)
                         .font(.system(size: 40, weight: .semibold))
                         .foregroundStyle(.white)
                         .frame(width: 72, height: 72)
-                        .background(ChromaPalette.heroGradient, in: RoundedRectangle(cornerRadius: ChromaRadius.xl))
+                        .background(
+                            LinearGradient(
+                                colors: [activeProfile.accentStyle.color, activeProfile.accentStyle.secondaryColor],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            in: RoundedRectangle(cornerRadius: ChromaRadius.xl)
+                        )
                         .accessibilityHidden(true)
 
-                    Text("Your Reading Workspace")
+                    Text("\(activeProfile.name) Workspace")
                         .font(.title2.bold())
-                    Text("Subscribe to blogs, news, and foreign-language feeds. Every article opens with your Chrome extensions ready.")
+                    Text(activeProfile.isDefault
+                         ? "Subscribe to blogs, news, and foreign-language feeds. Every article opens with your Chrome extensions ready."
+                         : "This profile starts blank with its own feeds and groups. Chrome extensions like Immersive Translate stay active across every profile.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -114,29 +131,56 @@ struct FeedsListView: View {
                 .padding(.top, ChromaSpacing.xl)
 
                 VStack(spacing: ChromaSpacing.s) {
-                    Button {
-                        Task { await sync.addStarterFeeds(preferExtensionBrowser: settings.defaultOpenInExtensionBrowser, in: modelContext) }
-                    } label: {
-                        Label("Add Starter Feeds (Includes Bilingual Feeds)", systemImage: "sparkles")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
+                    if activeProfile.isDefault {
+                        Button {
+                            Task { await sync.addStarterFeeds(preferExtensionBrowser: settings.defaultOpenInExtensionBrowser, in: modelContext) }
+                        } label: {
+                            Label("Add Starter Feeds (Includes Bilingual Feeds)", systemImage: "sparkles")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
 
-                    HStack(spacing: ChromaSpacing.s) {
+                        HStack(spacing: ChromaSpacing.s) {
+                            Button { showAdd = true } label: {
+                                Label("Subscribe URL", systemImage: "plus")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.large)
+
+                            Button { importing = true } label: {
+                                Label("Import OPML", systemImage: "square.and.arrow.down")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.large)
+                        }
+                    } else {
                         Button { showAdd = true } label: {
-                            Label("Subscribe URL", systemImage: "plus")
+                            Label("Subscribe to URL", systemImage: "plus.circle.fill")
                                 .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.borderedProminent)
                         .controlSize(.large)
 
-                        Button { importing = true } label: {
-                            Label("Import OPML", systemImage: "square.and.arrow.down")
-                                .frame(maxWidth: .infinity)
+                        HStack(spacing: ChromaSpacing.s) {
+                            Button { importing = true } label: {
+                                Label("Import OPML", systemImage: "square.and.arrow.down")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.large)
+
+                            Button {
+                                Task { await sync.addStarterFeeds(preferExtensionBrowser: settings.defaultOpenInExtensionBrowser, in: modelContext) }
+                            } label: {
+                                Label("Starter Feeds", systemImage: "sparkles")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.large)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.large)
                     }
                 }
             }

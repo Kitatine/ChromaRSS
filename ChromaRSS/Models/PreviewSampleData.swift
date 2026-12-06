@@ -72,6 +72,7 @@ private struct PreviewEnvironmentModifier: ViewModifier {
     @State private var settings: AppSettings
     @State private var manager: ExtensionManager
     @State private var sync = FeedSyncService()
+    @State private var profileManager = ProfileManager(inMemoryOnly: true)
 
     @MainActor
     init(initialContainer: ModelContainer? = nil) {
@@ -86,6 +87,7 @@ private struct PreviewEnvironmentModifier: ViewModifier {
             .environment(settings)
             .environment(manager)
             .environment(sync)
+            .environment(profileManager)
             .modelContainer(container)
     }
 }
