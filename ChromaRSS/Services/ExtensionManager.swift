@@ -61,6 +61,7 @@ struct StandaloneBrowserRequest: Identifiable {
 final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
     static let desktopUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     static let bundledID = "chromarss-bilingual-helper"
+    static let immersiveTranslateCWSID = "bpoadfkcbjbfhfodiogcnhhhpibjhbnh"
 
     @ObservationIgnored let settings: AppSettings
     @ObservationIgnored let controller: WKWebExtensionController
@@ -119,6 +120,7 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
         guard !didBootstrap else { return }
         didBootstrap = true
         loadRegistry()
+        cleanupOrphanedDirectories()
         if !settings.hasSeededBundledExtension || (!records.contains(where: { $0.isBundled }) && !settings.hasSeededBundledExtension) {
             await seedBundledExtension()
         }
@@ -129,6 +131,22 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
         }
         for record in records where record.isEnabled {
             do { try await load(record: record) } catch { loadErrors[record.id] = error.localizedDescription }
+        }
+    }
+
+    private func cleanupOrphanedDirectories() {
+        let knownIDs = Set(records.map(\.id))
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: extensionsDir,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        for entry in entries {
+            let name = entry.lastPathComponent
+            if name == "registry.json" || knownIDs.contains(name) { continue }
+            if (try? entry.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+                try? FileManager.default.removeItem(at: entry)
+            }
         }
     }
 
@@ -197,10 +215,13 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
         try controller.load(ctx)
         contexts[record.id] = ctx
         loadErrors[record.id] = nil
-        if ext.hasBackgroundContent {
-            try? await ctx.loadBackgroundContent()
-        }
         revision += 1
+        if ext.hasBackgroundContent {
+            // Warm up MV3 service workers asynchronously; awaiting inline can hang on iOS 18.4.
+            Task { @MainActor [weak ctx] in
+                try? await ctx?.loadBackgroundContent()
+            }
+        }
     }
 
     private func unload(id: String) {
@@ -251,6 +272,35 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
     }
 
     @discardableResult
+    func installImmersiveTranslate() async throws -> InstalledExtensionRecord {
+        do {
+            return try await installFromRemoteInput(Self.immersiveTranslateCWSID)
+        } catch {
+            var req = URLRequest(url: URL(string: "https://api.github.com/repos/immersive-translate/immersive-translate/releases/latest")!)
+            req.timeoutInterval = 30
+            req.assumesHTTP3Capable = false
+            req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            req.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
+            let (releaseData, releaseResp) = try await fetchDataWithRetry(req)
+            if let http = releaseResp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                throw error
+            }
+            guard let json = try? JSONSerialization.jsonObject(with: releaseData) as? [String: Any],
+                  let assets = json["assets"] as? [[String: Any]],
+                  let assetURL = assets.compactMap({ asset -> String? in
+                      guard let name = asset["name"] as? String,
+                            let url = asset["browser_download_url"] as? String,
+                            name.lowercased().contains("chrome"),
+                            name.lowercased().hasSuffix(".zip") else { return nil }
+                      return url
+                  }).first else {
+                throw error
+            }
+            return try await installFromRemoteInput(assetURL)
+        }
+    }
+
+    @discardableResult
     func installFromRemoteInput(_ input: String) async throws -> InstalledExtensionRecord {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         let url: URL
@@ -263,10 +313,11 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
         }
         var req = URLRequest(url: url)
         req.timeoutInterval = 60
+        req.assumesHTTP3Capable = false
         req.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
         let data: Data
         do {
-            let (d, resp) = try await URLSession.shared.data(for: req)
+            let (d, resp) = try await fetchDataWithRetry(req)
             if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
                 throw ExtensionInstallError.download("HTTP \(http.statusCode)")
             }
@@ -280,6 +331,16 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
             throw ExtensionInstallError.notAPackage
         }
         return try await install(packageData: data)
+    }
+
+    private func fetchDataWithRetry(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        do {
+            return try await URLSession.shared.data(for: request)
+        } catch let nsError as NSError
+            where nsError.domain == NSURLErrorDomain
+                && (nsError.code == NSURLErrorNetworkConnectionLost || nsError.code == NSURLErrorTimedOut) {
+            return try await URLSession.shared.data(for: request)
+        }
     }
 
     private func install(packageData: Data) async throws -> InstalledExtensionRecord {
@@ -319,8 +380,17 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
 
     // MARK: Actions
 
+    var installedImmersiveRecord: InstalledExtensionRecord? {
+        records.first {
+            !$0.isBundled && ($0.name.localizedCaseInsensitiveContains("Immersive") || $0.name.contains("沉浸式"))
+        }
+    }
+
     func performAction(for id: String, in tab: BrowserTabAdapter?) {
         guard let ctx = contexts[id] else { return }
+        if let tab {
+            ctx.userGesturePerformed(in: tab)
+        }
         ctx.performAction(for: tab)
     }
 
@@ -493,6 +563,7 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
             sheet.detents = [.medium(), .large()]
             sheet.prefersGrabberVisible = true
         }
+        action.popupWebView?.isInspectable = true
         presentedPopupController = vc
         presentedPopupAction = action
         top.present(vc, animated: true) { completionHandler(nil) }
@@ -525,4 +596,111 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
         return top
     }
     #endif
+
+    // MARK: Simulator Verification Hooks
+
+    func runSimulatorHooksIfNeeded() async {
+        let args = CommandLine.arguments
+        let wantsInstall = args.contains("--sim-install-immersive")
+        let wantsOptions = args.contains("--sim-open-options")
+        let urlString = AppSettings.launchValue("--sim-open-url", in: args)
+        let wantsTranslate = args.contains("--sim-trigger-translate")
+        let wantsGoogleTranslate = args.contains("--sim-trigger-google")
+        let wantsPopup = args.contains("--sim-open-popup")
+
+        guard wantsInstall || wantsOptions || urlString != nil || wantsTranslate || wantsGoogleTranslate || wantsPopup else {
+            return
+        }
+
+        var simInstallError: String?
+        if wantsInstall && installedImmersiveRecord == nil {
+            do {
+                _ = try await installImmersiveTranslate()
+            } catch {
+                simInstallError = error.localizedDescription
+            }
+        }
+
+        if wantsOptions, let imt = installedImmersiveRecord {
+            try? await Task.sleep(for: .milliseconds(500))
+            openOptions(for: imt.id)
+        }
+
+        var domSummary: [String: Any] = [:]
+        if let urlString, let url = URL(string: urlString) {
+            let session = BrowserSession(manager: self)
+            session.start(initialURL: url)
+            standaloneBrowser = StandaloneBrowserRequest(
+                target: BrowserTarget(url: url, title: url.host ?? "Article", article: nil),
+                session: session
+            )
+
+            for _ in 0..<40 {
+                try? await Task.sleep(for: .milliseconds(300))
+                if let tab = session.activeTab, !tab.isLoading, tab.url != nil {
+                    break
+                }
+            }
+            try? await Task.sleep(for: .milliseconds(1500))
+
+            if wantsGoogleTranslate, let imt = installedImmersiveRecord,
+               let cmd = contexts[imt.id]?.commands.first(where: { $0.id == "translateWithGoogle" }) {
+                performCommand(cmd, for: imt.id, in: session.activeTab)
+                try? await Task.sleep(for: .milliseconds(4500))
+            } else if wantsTranslate, let imt = installedImmersiveRecord, let cmd = translateCommand(for: imt.id) {
+                performCommand(cmd, for: imt.id, in: session.activeTab)
+                try? await Task.sleep(for: .milliseconds(4500))
+            }
+
+            if wantsPopup, let imt = installedImmersiveRecord {
+                performAction(for: imt.id, in: session.activeTab)
+                try? await Task.sleep(for: .milliseconds(1500))
+            }
+
+            if let wv = session.activeTab?.webView {
+                let js = """
+                (() => {
+                  const host = document.querySelector('#immersive-translate-popup');
+                  const wrappers = document.querySelectorAll('.immersive-translate-target-wrapper, [class*="immersive-translate-target"], font.immersive-translate-target-inner').length;
+                  return JSON.stringify({
+                    url: location.href,
+                    title: document.title,
+                    hasFloatingHost: !!host,
+                    hasShadowRoot: !!(host && host.shadowRoot),
+                    floatingHostHTML: host && host.shadowRoot ? host.shadowRoot.innerHTML.slice(0, 240) : '',
+                    bilingualWrappers: wrappers,
+                    bodySample: (document.body?.innerText || '').slice(0, 300)
+                  });
+                })()
+                """
+                if let raw = try? await wv.evaluateJavaScript(js) as? String,
+                   let data = raw.data(using: .utf8),
+                   let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    domSummary = parsed
+                }
+            }
+        }
+
+        let payload: [String: Any] = [
+            "simInstallError": simInstallError ?? "",
+            "installedRecords": records.map { [
+                "id": $0.id,
+                "name": $0.name,
+                "version": $0.version,
+                "enabled": $0.isEnabled,
+                "bundled": $0.isBundled,
+                "patched": $0.wasPatchedForiOS
+            ] },
+            "hasInjectedContent": contexts.mapValues { $0.hasInjectedContent },
+            "errors": contexts.mapValues { $0.errors.map(\.localizedDescription) },
+            "loadErrors": loadErrors,
+            "commands": contexts.mapValues { $0.commands.map(\.id) },
+            "domResult": domSummary
+        ]
+        if let json = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted]) {
+            try? json.write(to: URL(fileURLWithPath: "/tmp/chroma-imt-diag.json"))
+            let appTmp = FileManager.default.temporaryDirectory.appendingPathComponent("chroma-imt-diag.json")
+            try? json.write(to: appTmp)
+        }
+    }
 }

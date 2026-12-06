@@ -18,8 +18,8 @@ struct InstallExtensionSheet: View {
         NavigationStack {
             Form {
                 Section("Immersive Translate Quick Install") {
-                    Button { run { try await manager.installFromRemoteInput(immersiveID) } } label: {
-                        Label("Fetch from Chrome Web Store", systemImage: "arrow.down.circle")
+                    Button { run { try await manager.installImmersiveTranslate() } } label: {
+                        Label("Fetch Latest Package", systemImage: "arrow.down.circle")
                     }
                     Link(destination: releasesURL) {
                         Label("Download the .zip from GitHub Releases", systemImage: "safari")

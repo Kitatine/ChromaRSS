@@ -5,12 +5,34 @@ struct ExtensionManagerView: View {
     @Environment(ExtensionManager.self) private var manager
     @Environment(\.chromaTheme) private var theme
     @State private var showInstall = false
+    @State private var isInstallingImmersive = false
+    @State private var installError: String?
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: ChromaSpacing.l) {
                     heroBanner
+
+                    if let installError {
+                        HStack(alignment: .top, spacing: ChromaSpacing.xs) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(ChromaPalette.coral)
+                            Text(installError)
+                                .font(.footnote)
+                                .foregroundStyle(.primary)
+                            Spacer(minLength: 0)
+                            Button {
+                                self.installError = nil
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(ChromaSpacing.s)
+                        .chromaCardSurface(theme: theme, cornerRadius: ChromaRadius.m)
+                    }
 
                     VStack(alignment: .leading, spacing: ChromaSpacing.s) {
                         HStack {
@@ -80,22 +102,89 @@ struct ExtensionManagerView: View {
                 .font(.subheadline)
                 .foregroundStyle(.white.opacity(0.92))
 
-            Button {
-                showInstall = true
-            } label: {
-                Label("Install Immersive Translate or Custom .crx / .zip", systemImage: "plus.circle.fill")
+            if let imt = manager.installedImmersiveRecord {
+                HStack(spacing: ChromaSpacing.xs) {
+                    Image(systemName: "checkmark.seal.fill")
+                        .foregroundStyle(ChromaPalette.emerald)
+                    Text("Immersive Translate v\(imt.version) Installed & Ready")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(.white.opacity(0.18), in: Capsule())
+
+                Button {
+                    showInstall = true
+                } label: {
+                    Label("Install Another .crx / .zip Plugin…", systemImage: "plus.circle.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(ChromaPalette.unreadIndigo)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .frame(maxWidth: .infinity)
+                        .background(.white, in: RoundedRectangle(cornerRadius: ChromaRadius.m))
+                }
+                .buttonStyle(.plain)
+            } else {
+                Button {
+                    installImmersiveTranslate()
+                } label: {
+                    HStack(spacing: ChromaSpacing.xs) {
+                        if isInstallingImmersive {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(ChromaPalette.unreadIndigo)
+                        } else {
+                            Image(systemName: "arrow.down.circle.fill")
+                        }
+                        Text(isInstallingImmersive ? "Downloading & Installing…" : "One-Tap Install Immersive Translate")
+                    }
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(ChromaPalette.unreadIndigo)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .frame(maxWidth: .infinity)
                     .background(.white, in: RoundedRectangle(cornerRadius: ChromaRadius.m))
+                }
+                .buttonStyle(.plain)
+                .disabled(isInstallingImmersive)
+
+                Button {
+                    showInstall = true
+                } label: {
+                    Label("Import .crx / .zip or Custom URL…", systemImage: "folder.badge.plus")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity)
+                        .background(.white.opacity(0.16), in: RoundedRectangle(cornerRadius: ChromaRadius.m))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: ChromaRadius.m)
+                                .strokeBorder(.white.opacity(0.28), lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
         }
         .padding(ChromaSpacing.l)
         .background(ChromaPalette.heroGradient, in: RoundedRectangle(cornerRadius: ChromaRadius.xl))
         .shadow(color: ChromaPalette.unreadIndigo.opacity(0.28), radius: 14, y: 6)
+    }
+
+    private func installImmersiveTranslate() {
+        guard !isInstallingImmersive else { return }
+        isInstallingImmersive = true
+        installError = nil
+        Task {
+            do {
+                _ = try await manager.installImmersiveTranslate()
+            } catch {
+                installError = error.localizedDescription
+            }
+            isInstallingImmersive = false
+        }
     }
 }
 

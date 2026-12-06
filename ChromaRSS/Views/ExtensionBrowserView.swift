@@ -285,8 +285,9 @@ struct ExtensionBrowserView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: ChromaSpacing.s) {
                     ForEach(manager.enabledRecords) { record in
-                        extensionButton(record, tab)
-                        if let cmd = manager.translateCommand(for: record.id) {
+                        let translateCmd = manager.translateCommand(for: record.id)
+                        extensionButton(record, tab, compact: translateCmd != nil)
+                        if let cmd = translateCmd {
                             Button {
                                 manager.performCommand(cmd, for: record.id, in: tab)
                             } label: {
@@ -295,7 +296,7 @@ struct ExtensionBrowserView: View {
                                     .foregroundStyle(.white)
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 4)
-                                    .background(ChromaPalette.unreadIndigo, in: Capsule())
+                                    .background(accent.color, in: Capsule())
                                     .fixedSize(horizontal: true, vertical: false)
                             }
                             .buttonStyle(.plain)
@@ -360,8 +361,12 @@ struct ExtensionBrowserView: View {
         .sheet(isPresented: $showSummary) { summarySheet }
     }
 
-    private func extensionButton(_ record: InstalledExtensionRecord, _ tab: BrowserTabAdapter?) -> some View {
+    private func extensionButton(_ record: InstalledExtensionRecord, _ tab: BrowserTabAdapter?, compact: Bool = false) -> some View {
         let badge = manager.badge(for: record.id, tab: tab)
+        let shortTitle = record.name
+            .split(whereSeparator: { $0 == ":" || $0 == "|" || $0 == "-" })
+            .first
+            .map { String($0).trimmingCharacters(in: .whitespaces) } ?? record.name
         return Button {
             manager.performAction(for: record.id, in: tab)
         } label: {
@@ -376,7 +381,7 @@ struct ExtensionBrowserView: View {
                     } else {
                         Image(systemName: "puzzlepiece.extension.fill")
                             .font(.subheadline)
-                            .foregroundStyle(ChromaPalette.unreadIndigo)
+                            .foregroundStyle(accent.color)
                             .frame(width: 22, height: 22)
                     }
                     if !badge.isEmpty {
@@ -388,11 +393,11 @@ struct ExtensionBrowserView: View {
                             .offset(x: 6, y: -5)
                     }
                 }
-                Text(record.name)
+                Text(compact ? "Popup" : shortTitle)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .truncationMode(.tail)
             }
         }
         .buttonStyle(.plain)

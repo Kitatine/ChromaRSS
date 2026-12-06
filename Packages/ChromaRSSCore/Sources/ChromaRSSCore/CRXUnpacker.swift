@@ -194,10 +194,21 @@ public enum ManifestNormalizer {
         }
 
         var patched = false
-        if var bg = manifest["background"] as? [String: Any], (bg["persistent"] as? Bool) == true {
-            bg["persistent"] = false
-            manifest["background"] = bg
-            patched = true
+        if var bg = manifest["background"] as? [String: Any] {
+            if let sw = bg["service_worker"] as? String, !sw.isEmpty,
+               bg["scripts"] == nil, bg["page"] == nil {
+                // iOS 18.4 WKWebExtension's MV3 service_worker loader hangs without executing scripts;
+                // converting to a non-persistent event page runs identically in WebKit on iOS & macOS.
+                bg.removeValue(forKey: "service_worker")
+                bg["scripts"] = [sw]
+                bg["persistent"] = false
+                manifest["background"] = bg
+                patched = true
+            } else if (bg["persistent"] as? Bool) == true {
+                bg["persistent"] = false
+                manifest["background"] = bg
+                patched = true
+            }
         }
 
         let unsupportedPerms: Set<String> = [

@@ -39,6 +39,7 @@ struct ChromaRSSApp: App {
                         .frame(minWidth: 960, minHeight: 680)
                         .task {
                             await extensionManager.bootstrap()
+                            await extensionManager.runSimulatorHooksIfNeeded()
                             await syncService.bootstrapFeedsIfNeeded(settings: settings, in: container.mainContext)
                         }
                 }
@@ -46,6 +47,7 @@ struct ChromaRSSApp: App {
                 RootTabView()
                     .task {
                         await extensionManager.bootstrap()
+                        await extensionManager.runSimulatorHooksIfNeeded()
                         await syncService.bootstrapFeedsIfNeeded(settings: settings, in: container.mainContext)
                     }
                 #endif

@@ -326,6 +326,7 @@ final class PackageTests: XCTestCase {
           "name": "Immersive Test",
           "version": "1.0.0",
           "manifest_version": 3,
+          "background": {"service_worker": "background.js"},
           "permissions": ["storage", "activeTab", "webRequest", "offscreen", "sidePanel"],
           "web_accessible_resources": [
             {"resources": ["content_main.js"], "matches": ["<all_urls>", "file:///*", "*://*/*"]}
@@ -342,6 +343,10 @@ final class PackageTests: XCTestCase {
         XCTAssertTrue(info.wasPatchedForiOS)
         let data = try Data(contentsOf: manifestURL)
         let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let bg = try XCTUnwrap(obj["background"] as? [String: Any])
+        XCTAssertNil(bg["service_worker"])
+        XCTAssertEqual(bg["scripts"] as? [String], ["background.js"])
+        XCTAssertEqual(bg["persistent"] as? Bool, false)
         XCTAssertEqual(obj["permissions"] as? [String], ["storage", "activeTab"])
         let war = try XCTUnwrap((obj["web_accessible_resources"] as? [[String: Any]])?.first)
         XCTAssertEqual(war["matches"] as? [String], ["<all_urls>", "*://*/*"])
