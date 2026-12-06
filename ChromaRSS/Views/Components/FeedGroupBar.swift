@@ -7,9 +7,31 @@ enum FeedGrouping {
         feed?.folderName?.nilIfEmpty ?? ungroupedName
     }
 
-    static func groupedFeeds(from feeds: [Feed]) -> [(name: String, feeds: [Feed])] {
+    static func sortedFolderNames(from names: some Collection<String>, preferredOrder: [String] = []) -> [String] {
+        var seen: Set<String> = []
+        let unique = names.filter { seen.insert($0).inserted }
+        var rankByName: [String: Int] = [:]
+        for (idx, name) in preferredOrder.enumerated() where rankByName[name] == nil {
+            rankByName[name] = idx
+        }
+        return unique.sorted { lhs, rhs in
+            let lRank = rankByName[lhs]
+            let rRank = rankByName[rhs]
+            if let lRank, let rRank {
+                return lRank < rRank
+            }
+            if lRank != nil { return true }
+            if rRank != nil { return false }
+            if lhs == ungroupedName && rhs != ungroupedName { return false }
+            if rhs == ungroupedName && lhs != ungroupedName { return true }
+            return lhs.localizedCaseInsensitiveCompare(rhs) == .orderedAscending
+        }
+    }
+
+    static func groupedFeeds(from feeds: [Feed], preferredOrder: [String] = []) -> [(name: String, feeds: [Feed])] {
         let grouped = Dictionary(grouping: feeds) { folderName(for: $0) }
-        return grouped.keys.sorted().map { ($0, grouped[$0] ?? []) }
+        return sortedFolderNames(from: grouped.keys, preferredOrder: preferredOrder)
+            .map { ($0, grouped[$0] ?? []) }
     }
 
     static func existingFolderNames(from feeds: [Feed]) -> [String] {
@@ -34,9 +56,10 @@ struct FeedGroupBar: View {
 
     @Environment(\.chromaTheme) private var theme
     @Environment(\.chromaAccent) private var accent
+    @Environment(ProfileManager.self) private var profileManager
 
     var body: some View {
-        let groups = FeedGrouping.groupedFeeds(from: feeds)
+        let groups = FeedGrouping.groupedFeeds(from: feeds, preferredOrder: profileManager.activeFolderOrder)
 
         VStack(spacing: ChromaSpacing.xxs) {
             ScrollViewReader { proxy in
