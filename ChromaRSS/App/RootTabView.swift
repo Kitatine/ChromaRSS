@@ -198,24 +198,41 @@ private struct DrawerOverlayHost: View {
     var onClose: () -> Void
 
     @State private var dragOffset: CGFloat = 0
+    @State private var isRowSwipeActive = false
+    @State private var hasExpandedFeedActions = false
+    @State private var blockDrawerDrag = false
 
     var body: some View {
         InoreaderDrawerView(
             selection: $streamSelection,
             isPresented: $isDrawerOpen,
-            onSelectTab: onSelectTab
+            onSelectTab: onSelectTab,
+            isRowSwipeActive: $isRowSwipeActive,
+            hasExpandedActions: $hasExpandedFeedActions
         )
         .frame(width: drawerWidth)
         .offset(x: min(0, dragOffset))
-        .gesture(
-            DragGesture(minimumDistance: 12, coordinateSpace: .local)
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 28, coordinateSpace: .local)
                 .onChanged { value in
-                    if value.translation.width < 0 {
-                        dragOffset = value.translation.width
+                    if isRowSwipeActive || hasExpandedFeedActions {
+                        blockDrawerDrag = true
+                        dragOffset = 0
+                        return
                     }
+                    guard !blockDrawerDrag else { return }
+                    let dx = value.translation.width
+                    let dy = value.translation.height
+                    guard dx < 0, abs(dx) > abs(dy) * 1.4 else { return }
+                    dragOffset = dx
                 }
                 .onEnded { value in
-                    if value.translation.width < -60 {
+                    defer { blockDrawerDrag = false }
+                    if blockDrawerDrag || isRowSwipeActive || hasExpandedFeedActions {
+                        dragOffset = 0
+                        return
+                    }
+                    if value.translation.width < -90 {
                         dragOffset = 0
                         onClose()
                     } else {
