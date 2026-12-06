@@ -18,6 +18,7 @@ final class AppSettings {
         static let autoTranslateInReader = "autoTranslateInReader"
         static let readerFontScale = "readerFontScale"
         static let rssHubInstanceURL = "rssHubInstanceURL"
+        static let migratedBlockedRSSHubDefaultV1 = "didMigrateBlockedRSSHubDefaultV1"
     }
 
     var defaultOpenInExtensionBrowser: Bool {
@@ -85,7 +86,18 @@ final class AppSettings {
         autoTranslateInReader = d.bool(forKey: Key.autoTranslateInReader)
         let savedScale = d.double(forKey: Key.readerFontScale)
         readerFontScale = savedScale > 0.6 ? savedScale : 1.0
-        let savedRSSHub = d.string(forKey: Key.rssHubInstanceURL)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var savedRSSHub = d.string(forKey: Key.rssHubInstanceURL)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if savedRSSHub == "https://rsshub.pseudoyu.com" || savedRSSHub == "rsshub.pseudoyu.com" {
+            savedRSSHub = RSSHubResolver.defaultInstanceURL
+            d.set(savedRSSHub, forKey: Key.rssHubInstanceURL)
+        }
+        if !d.bool(forKey: Key.migratedBlockedRSSHubDefaultV1) {
+            if savedRSSHub == "https://rsshub.app" || savedRSSHub == "rsshub.app" {
+                savedRSSHub = RSSHubResolver.defaultInstanceURL
+                d.set(savedRSSHub, forKey: Key.rssHubInstanceURL)
+            }
+            d.set(true, forKey: Key.migratedBlockedRSSHubDefaultV1)
+        }
         rssHubInstanceURL = savedRSSHub.isEmpty ? RSSHubResolver.defaultInstanceURL : savedRSSHub
 
         let args = CommandLine.arguments
@@ -110,6 +122,9 @@ final class AppSettings {
 
     nonisolated static func currentRSSHubInstanceURL() -> String {
         let raw = UserDefaults.standard.string(forKey: "rssHubInstanceURL")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return raw.isEmpty ? RSSHubResolver.defaultInstanceURL : raw
+        if raw.isEmpty || raw == "https://rsshub.pseudoyu.com" || raw == "rsshub.pseudoyu.com" {
+            return RSSHubResolver.defaultInstanceURL
+        }
+        return raw
     }
 }
