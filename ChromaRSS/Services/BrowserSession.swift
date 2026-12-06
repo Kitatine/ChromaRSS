@@ -124,7 +124,13 @@ final class BrowserTabAdapter: NSObject, WKWebExtensionTab, WKNavigationDelegate
             isExtensionPage = wantsExtension
             attach(webView)
         }
-        webView.load(URLRequest(url: url))
+        let request: URLRequest
+        if url.host == "127.0.0.1" {
+            request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 10)
+        } else {
+            request = URLRequest(url: url)
+        }
+        webView.load(request)
     }
 
     func stopOrReload() {
@@ -271,7 +277,7 @@ final class BrowserSession {
       var timer = null;
       function emitSelection() {
         var text = (window.getSelection() ? window.getSelection().toString() : '').trim();
-        if (text.length > 1600) { text = text.slice(0, 1600); }
+        if (text.length > 20000) { text = text.slice(0, 20000); }
         try {
           window.webkit.messageHandlers.chromaSelection.postMessage(text);
         } catch (e) {}
