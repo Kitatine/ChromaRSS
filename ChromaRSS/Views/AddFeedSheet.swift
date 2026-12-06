@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import ChromaRSSCore
 
 struct AddFeedSheet: View {
     var onSubscribed: ((Feed) -> Void)? = nil
@@ -38,6 +39,7 @@ struct AddFeedSheet: View {
                     subscribeCard
                     feedbackBanners
                     starterFeedsCard
+                    rssHubQuickRoutesCard
                 }
                 .padding(ChromaSpacing.m)
             }
@@ -66,7 +68,7 @@ struct AddFeedSheet: View {
             VStack(alignment: .leading, spacing: ChromaSpacing.xxs) {
                 Text("Subscribe by URL or Website")
                     .font(.headline)
-                Text("Paste an RSS, Atom, or JSON Feed link—or any website URL and ChromaRSS will auto-discover its feed.")
+                Text("Paste an RSS, Atom, JSON Feed link, rsshub:// route, or website URL—ChromaRSS auto-discovers feeds and popular RSSHub routes.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -74,7 +76,7 @@ struct AddFeedSheet: View {
             HStack(spacing: ChromaSpacing.xs) {
                 Image(systemName: "link")
                     .foregroundStyle(.secondary)
-                TextField("Feed or website URL", text: $urlText, prompt: Text("https://zenn.dev, simonwillison.net, or feed.xml"))
+                TextField("Feed or website URL", text: $urlText, prompt: Text("https://zenn.dev, rsshub://github/trending/daily/swift, or feed.xml"))
                     .textFieldStyle(.plain)
                     .chromaURLField()
                     .focused($isURLFocused)
@@ -110,6 +112,21 @@ struct AddFeedSheet: View {
                 RoundedRectangle(cornerRadius: ChromaRadius.m)
                     .strokeBorder(theme.borderColor, lineWidth: 1)
             )
+
+            if RSSHubResolver.isRSSHubScheme(urlText),
+               let resolvedHost = RSSHubResolver.resolveFetchURL(for: urlText, instanceBaseURL: settings.rssHubInstanceURL)?.host {
+                HStack(spacing: 6) {
+                    Image(systemName: "dot.radiowaves.left.and.right")
+                        .font(.caption2.bold())
+                        .foregroundStyle(ChromaPalette.unreadIndigo)
+                    Text("RSSHub → \(resolvedHost)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(ChromaPalette.unreadIndigo)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(ChromaPalette.unreadIndigo.opacity(0.12), in: Capsule())
+            }
 
             VStack(alignment: .leading, spacing: ChromaSpacing.xs) {
                 HStack(spacing: ChromaSpacing.xs) {
@@ -280,6 +297,79 @@ struct AddFeedSheet: View {
         .chromaCardSurface(theme: theme, cornerRadius: ChromaRadius.l)
     }
 
+    private var rssHubQuickRoutesCard: some View {
+        let host = RSSHubResolver.normalizedBaseURL(settings.rssHubInstanceURL)?.host ?? "rsshub.app"
+        return VStack(alignment: .leading, spacing: ChromaSpacing.s) {
+            HStack {
+                Label("RSSHub Quick Routes", systemImage: "dot.radiowaves.left.and.right")
+                    .font(.headline)
+                Spacer()
+                Text(host)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(theme.elevatedColor, in: Capsule())
+            }
+
+            Text("Subscribe directly to sites without native RSS via your configured RSSHub instance.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            VStack(spacing: 0) {
+                ForEach(Array(RSSHubRoutePreset.all.enumerated()), id: \.element.id) { index, preset in
+                    let isSubscribed = existingFeeds.contains { $0.feedURL == preset.route }
+                    HStack(spacing: ChromaSpacing.s) {
+                        FeedAvatarView(title: preset.title, siteURL: nil, feedURL: preset.route, iconURL: nil, size: 32)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(preset.title)
+                                .font(.subheadline.weight(.medium))
+                                .lineLimit(1)
+                            HStack(spacing: 6) {
+                                Text(preset.folder)
+                                    .font(.caption2.weight(.medium))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(theme.elevatedColor, in: Capsule())
+                                    .foregroundStyle(.secondary)
+                                Text(preset.route)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                        if isSubscribed {
+                            Label("Subscribed", systemImage: "checkmark.circle.fill")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(ChromaPalette.emerald)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(ChromaPalette.emerald.opacity(0.12), in: Capsule())
+                        } else {
+                            Button {
+                                subscribePresetURL(preset.route, folderName: preset.folder)
+                            } label: {
+                                Label("Add", systemImage: "plus")
+                                    .font(.caption.bold())
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(isWorking)
+                        }
+                    }
+                    .padding(.vertical, ChromaSpacing.xs)
+
+                    if index < RSSHubRoutePreset.all.count - 1 {
+                        Divider().padding(.leading, 44)
+                    }
+                }
+            }
+        }
+        .padding(ChromaSpacing.m)
+        .chromaCardSurface(theme: theme, cornerRadius: ChromaRadius.l)
+    }
+
     private func subscribeCustomURL() {
         let trimmed = urlText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isWorking else { return }
@@ -304,6 +394,10 @@ struct AddFeedSheet: View {
     }
 
     private func subscribePreset(_ preset: StarterFeedPreset) {
+        subscribePresetURL(preset.url, folderName: preset.folder)
+    }
+
+    private func subscribePresetURL(_ urlString: String, folderName: String) {
         guard !isWorking else { return }
         isWorking = true
         errorText = nil
@@ -311,8 +405,8 @@ struct AddFeedSheet: View {
         Task {
             do {
                 let feed = try await sync.subscribe(
-                    urlInput: preset.url,
-                    folderName: preset.folder,
+                    urlInput: urlString,
+                    folderName: folderName,
                     preferExtensionBrowser: preferExtension,
                     in: modelContext
                 )

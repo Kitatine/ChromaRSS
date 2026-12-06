@@ -20,6 +20,22 @@ struct StarterFeedPreset: Identifiable, Sendable {
     ]
 }
 
+struct RSSHubRoutePreset: Identifiable, Sendable {
+    let title: String
+    let subtitle: String
+    let route: String
+    let folder: String
+    var id: String { route }
+
+    static let all: [RSSHubRoutePreset] = [
+        .init(title: "GitHub Trending (Swift)", subtitle: "Daily Swift repositories", route: "rsshub://github/trending/daily/swift", folder: "Tech"),
+        .init(title: "Hacker News Best", subtitle: "Top voted stories", route: "rsshub://hackernews/best", folder: "Tech"),
+        .init(title: "少数派 Matrix", subtitle: "精选社区文章", route: "rsshub://sspai/matrix", folder: "Tech"),
+        .init(title: "36Kr 快讯", subtitle: "科技创投实时快讯", route: "rsshub://36kr/newsflashes", folder: "News"),
+        .init(title: "知乎热榜", subtitle: "实时热门话题", route: "rsshub://zhihu/hotlist", folder: "News")
+    ]
+}
+
 @MainActor
 @Observable
 final class FeedSyncService {
@@ -30,7 +46,8 @@ final class FeedSyncService {
 
     @discardableResult
     func subscribe(urlInput: String, folderName: String?, preferExtensionBrowser: Bool, in context: ModelContext) async throws -> Feed {
-        let (url, parsed) = try await FeedDiscovery.resolveFeed(from: urlInput)
+        let instanceURL = AppSettings.currentRSSHubInstanceURL()
+        let (url, parsed) = try await FeedDiscovery.resolveFeed(from: urlInput, rssHubInstanceURL: instanceURL)
         let key = url.absoluteString
         let feed: Feed
         if let existing = try fetchFeed(url: key, in: context) {
@@ -66,8 +83,10 @@ final class FeedSyncService {
     // MARK: Refresh
 
     nonisolated static func fetch(_ urlString: String) async throws -> ParsedFeed {
-        guard let url = URL(string: urlString) else { throw FeedDiscoveryError.invalidURL }
-        return try await FeedDiscovery.fetchFeed(at: url)
+        try await FeedDiscovery.fetchFeed(
+            feedURLString: urlString,
+            rssHubInstanceURL: AppSettings.currentRSSHubInstanceURL()
+        )
     }
 
     func refresh(feed: Feed, in context: ModelContext) async throws {

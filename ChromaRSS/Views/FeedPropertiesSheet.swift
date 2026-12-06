@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import ChromaRSSCore
 
 #if canImport(UIKit)
 import UIKit
@@ -201,7 +202,17 @@ struct FeedPropertiesSheet: View {
             Text("Feed Details")
                 .font(.headline)
 
-            copyableURLRow(title: "RSS URL", value: feed.feedURL)
+            let isRSSHub = RSSHubResolver.isRSSHubScheme(feed.feedURL)
+            copyableURLRow(title: isRSSHub ? "RSSHub Route" : "RSS URL", value: feed.feedURL)
+
+            if isRSSHub,
+               let resolvedURL = RSSHubResolver.resolveFetchURL(
+                   for: feed.feedURL,
+                   instanceBaseURL: AppSettings.currentRSSHubInstanceURL()
+               )?.absoluteString {
+                Divider()
+                copyableURLRow(title: "Resolved Endpoint", value: resolvedURL)
+            }
 
             if let siteURL = feed.siteURL?.nilIfEmpty {
                 Divider()

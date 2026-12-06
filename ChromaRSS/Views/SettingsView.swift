@@ -1,6 +1,7 @@
 import SwiftUI
 import SwiftData
 import WebKit
+import ChromaRSSCore
 
 struct SettingsView: View {
     @Environment(AppSettings.self) private var settings
@@ -107,6 +108,38 @@ struct SettingsView: View {
                         exporting = true
                     }
                     .disabled(feeds.isEmpty)
+                }
+                Section {
+                    TextField("https://rsshub.app", text: $settings.rssHubInstanceURL)
+                        .chromaURLField()
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: ChromaSpacing.xs) {
+                            ForEach(RSSHubResolver.publicInstancePresets) { preset in
+                                let isSelected = RSSHubResolver.normalizedBaseURL(settings.rssHubInstanceURL)?.absoluteString == preset.url
+                                Button(preset.name) {
+                                    settings.rssHubInstanceURL = preset.url
+                                }
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .chromaPillSurface(theme: theme, isSelected: isSelected)
+                                .buttonStyle(.plain)
+                            }
+                            Button("Reset") {
+                                settings.rssHubInstanceURL = RSSHubResolver.defaultInstanceURL
+                            }
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .chromaPillSurface(theme: theme, isSelected: false)
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                } header: {
+                    Text("RSSHub Instance")
+                } footer: {
+                    Text("Feeds using rsshub:// routes dynamically resolve through this server. Point it to a public mirror or your own self-hosted Docker instance.")
                 }
                 Section {
                     Button("Clear Website Cache") {
