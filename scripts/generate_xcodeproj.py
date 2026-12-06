@@ -52,6 +52,7 @@ ASSETS_REF, ASSETS_BUILD = uid("assetsRef"), uid("assetsBuild")
 EXT_REF, EXT_BUILD = uid("extFolderRef"), uid("extFolderBuild")
 PRIVACY_REF, PRIVACY_BUILD = uid("privacyRef"), uid("privacyBuild")
 PLIST_REF = uid("plistRef")
+SIGNING_XCCONFIG_REF = uid("signingXcconfigRef")
 EXT_PARENT_GROUP = uid("bundledExtGroup")
 
 # ---- file references / groups
@@ -84,6 +85,7 @@ for rel in swift_files:
 add(ASSETS_REF, "Assets.xcassets", '{isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; }')
 add(ASSETS_BUILD, "Assets.xcassets in Resources", f"{{isa = PBXBuildFile; fileRef = {ASSETS_REF}; }}")
 add(PLIST_REF, "Info.plist", '{isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; }')
+add(SIGNING_XCCONFIG_REF, "Signing.xcconfig", '{isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Signing.xcconfig; sourceTree = "<group>"; }')
 add(PRIVACY_REF, "PrivacyInfo.xcprivacy", '{isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; }')
 add(PRIVACY_BUILD, "PrivacyInfo.xcprivacy in Resources", f"{{isa = PBXBuildFile; fileRef = {PRIVACY_REF}; }}")
 add(EXT_REF, "bilingual-helper", '{isa = PBXFileReference; lastKnownFileType = folder; path = "bilingual-helper"; sourceTree = "<group>"; }')
@@ -123,7 +125,7 @@ for rel, gid in group_ids.items():
 top_kids = [i for i, _ in sorted(group_children.get("", []), key=lambda x: x[1])]
 if res_refs:
     top_kids.append(RES_GROUP)
-top_kids += [EXT_PARENT_GROUP, ASSETS_REF, PLIST_REF, PRIVACY_REF]
+top_kids += [EXT_PARENT_GROUP, ASSETS_REF, PLIST_REF, PRIVACY_REF, SIGNING_XCCONFIG_REF]
 add(APP_GROUP, "ChromaRSS", f'{{isa = PBXGroup; children = ({", ".join(top_kids)}); path = ChromaRSS; sourceTree = "<group>"; }}')
 add(PRODUCTS_GROUP, "Products", f'{{isa = PBXGroup; children = ({PRODUCT_REF}); name = Products; sourceTree = "<group>"; }}')
 add(MAIN_GROUP, "mainGroup", f'{{isa = PBXGroup; children = ({APP_GROUP}, {PRODUCTS_GROUP}); sourceTree = "<group>"; }}')
@@ -217,8 +219,8 @@ tgt = {
 }
 add(PROJ_DEBUG, "Debug", f"{{isa = XCBuildConfiguration; buildSettings = {settings(dbg)}; name = Debug; }}")
 add(PROJ_RELEASE, "Release", f"{{isa = XCBuildConfiguration; buildSettings = {settings(rel)}; name = Release; }}")
-add(TGT_DEBUG, "Debug", f"{{isa = XCBuildConfiguration; buildSettings = {settings(tgt)}; name = Debug; }}")
-add(TGT_RELEASE, "Release", f"{{isa = XCBuildConfiguration; buildSettings = {settings(tgt)}; name = Release; }}")
+add(TGT_DEBUG, "Debug", f"{{isa = XCBuildConfiguration; baseConfigurationReference = {SIGNING_XCCONFIG_REF}; buildSettings = {settings(tgt)}; name = Debug; }}")
+add(TGT_RELEASE, "Release", f"{{isa = XCBuildConfiguration; baseConfigurationReference = {SIGNING_XCCONFIG_REF}; buildSettings = {settings(tgt)}; name = Release; }}")
 add(PROJ_CFG_LIST, 'Build configuration list for PBXProject "ChromaRSS"', f"{{isa = XCConfigurationList; buildConfigurations = ({PROJ_DEBUG}, {PROJ_RELEASE}); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; }}")
 add(TARGET_CFG_LIST, 'Build configuration list for PBXNativeTarget "ChromaRSS"', f"{{isa = XCConfigurationList; buildConfigurations = ({TGT_DEBUG}, {TGT_RELEASE}); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; }}")
 

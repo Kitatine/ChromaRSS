@@ -1,0 +1,2 @@
+// Optional local signing overrides (gitignored, e.g. DEVELOPMENT_TEAM = YOUR_TEAM_ID)
+#include? "LocalSigning.xcconfig"
