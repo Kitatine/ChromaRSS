@@ -11,6 +11,7 @@ struct RootTabView: View {
 
     @State private var streamSelection: WorkspaceSidebarItem = RootTabView.initialStreamSelection()
     @State private var isDrawerOpen: Bool = CommandLine.arguments.contains("--sim-open-drawer")
+    @State private var isDetailPresented = false
     @State private var hasAppliedLaunchTab = false
 
     var body: some View {
@@ -57,8 +58,9 @@ struct RootTabView: View {
             ZStack(alignment: .leading) {
                 compactTabs
 
-                // Narrow leading-edge swipe zone to open the sidebar without interfering with vertical scroll.
-                if !isDrawerOpen && profileManager.activeTab == "stream" {
+                // Narrow leading-edge swipe zone to open the sidebar without interfering with vertical scroll
+                // or NativeArticleReaderView's left-edge interactive pop gesture.
+                if !isDrawerOpen && !isDetailPresented && profileManager.activeTab == "stream" {
                     Color.clear
                         .frame(width: 20)
                         .frame(maxHeight: .infinity)
@@ -119,6 +121,12 @@ struct RootTabView: View {
                 SettingsView()
             }
         }
+        .onChange(of: streamSelection) { _, _ in
+            isDetailPresented = false
+        }
+        .onChange(of: p.activeTab) { _, _ in
+            isDetailPresented = false
+        }
     }
 
     @ViewBuilder
@@ -129,17 +137,22 @@ struct RootTabView: View {
                 scope: .unread,
                 title: "Unread",
                 showEmptyStarterButton: true,
-                onOpenDrawer: openDrawer
+                onOpenDrawer: openDrawer,
+                onDetailPresentationChanged: handleDetailPresentationChanged
             )
         case .today:
             ArticleListView(
                 scope: .today,
                 title: "Today",
                 showEmptyStarterButton: true,
-                onOpenDrawer: openDrawer
+                onOpenDrawer: openDrawer,
+                onDetailPresentationChanged: handleDetailPresentationChanged
             )
         case .saved:
-            BookmarksView(onOpenDrawer: openDrawer)
+            BookmarksView(
+                onOpenDrawer: openDrawer,
+                onDetailPresentationChanged: handleDetailPresentationChanged
+            )
         case .folder(let folderName):
             ArticleListView(
                 scope: .folder(folderName),
@@ -150,7 +163,8 @@ struct RootTabView: View {
                     if !stillHasFeeds {
                         streamSelection = .all
                     }
-                }
+                },
+                onDetailPresentationChanged: handleDetailPresentationChanged
             )
         case .feed(let url):
             let feedTitle = feeds.first(where: { $0.feedURL == url })?.title ?? "Feed"
@@ -162,7 +176,8 @@ struct RootTabView: View {
                     if deletedURL == url {
                         streamSelection = .all
                     }
-                }
+                },
+                onDetailPresentationChanged: handleDetailPresentationChanged
             )
         default:
             ArticleListView(
@@ -170,8 +185,16 @@ struct RootTabView: View {
                 title: "ChromaRSS",
                 showEmptyStarterButton: true,
                 enableGroupSwitcher: true,
-                onOpenDrawer: openDrawer
+                onOpenDrawer: openDrawer,
+                onDetailPresentationChanged: handleDetailPresentationChanged
             )
+        }
+    }
+
+    private func handleDetailPresentationChanged(_ presented: Bool) {
+        isDetailPresented = presented
+        if presented && isDrawerOpen {
+            isDrawerOpen = false
         }
     }
 
