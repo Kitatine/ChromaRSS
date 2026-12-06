@@ -1,6 +1,13 @@
 import Foundation
 import Observation
 import SwiftData
+import SwiftUI
+
+#if canImport(UIKit)
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 /// Isolated reading workspace owning its own SwiftData store of feeds, folders, and articles.
 /// Chrome extensions (such as Immersive Translate) live in `ExtensionManager` and stay shared across profiles.
@@ -11,6 +18,7 @@ struct FeedProfile: Codable, Identifiable, Hashable, Sendable {
     var name: String
     var icon: String
     var colorName: String
+    var avatarFilename: String? = nil
 
     var isDefault: Bool { id == Self.defaultID }
 
@@ -51,6 +59,12 @@ enum ManageProfilesMode: Identifiable, Hashable {
     }
 }
 
+enum ProfileAvatarUpdate {
+    case keep
+    case set(Data)
+    case remove
+}
+
 @MainActor
 @Observable
 final class ProfileManager {
@@ -63,8 +77,11 @@ final class ProfileManager {
     var presentedSheetMode: ManageProfilesMode?
 
     private var containerCache: [String: ModelContainer] = [:]
+    private var avatarCache: [String: Image] = [:]
+    private var inMemoryAvatarData: [String: Data] = [:]
     private let inMemoryOnly: Bool
     private let profilesDirectory: URL
+    private let avatarsDirectory: URL
 
     var activeProfile: FeedProfile {
         profiles.first(where: { $0.id == activeProfileID }) ?? profiles.first ?? .defaultProfile
@@ -78,6 +95,7 @@ final class ProfileManager {
             ?? FileManager.default.temporaryDirectory
         let directory = appSupport.appendingPathComponent("ChromaRSS/Profiles", isDirectory: true)
         self.profilesDirectory = directory
+        self.avatarsDirectory = directory.appendingPathComponent("Avatars", isDirectory: true)
 
         var loadedProfiles: [FeedProfile] = [.defaultProfile]
         if !inMemoryOnly {
@@ -131,15 +149,19 @@ final class ProfileManager {
         name: String,
         icon: String = "briefcase.fill",
         colorName: String = AccentStyle.ocean.rawValue,
+        avatarData: Data? = nil,
         switchImmediately: Bool = true
     ) -> FeedProfile {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedName = trimmed.isEmpty ? "Profile \(profiles.count + 1)" : trimmed
+        let profileID = UUID().uuidString.lowercased()
+        let filename = avatarData.flatMap { saveAvatarData($0, for: profileID) }
         let profile = FeedProfile(
-            id: UUID().uuidString.lowercased(),
+            id: profileID,
             name: resolvedName,
             icon: icon,
-            colorName: colorName
+            colorName: colorName,
+            avatarFilename: filename
         )
         profiles.append(profile)
         saveProfilesMetadata()
@@ -149,13 +171,34 @@ final class ProfileManager {
         return profile
     }
 
-    func updateProfile(id: String, name: String, icon: String, colorName: String) {
+    func updateProfile(
+        id: String,
+        name: String,
+        icon: String,
+        colorName: String,
+        avatarUpdate: ProfileAvatarUpdate = .keep
+    ) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               let index = profiles.firstIndex(where: { $0.id == id }) else { return }
         profiles[index].name = trimmed
         profiles[index].icon = icon
         profiles[index].colorName = colorName
+
+        let previousFilename = profiles[index].avatarFilename
+        switch avatarUpdate {
+        case .keep:
+            break
+        case .set(let rawData):
+            if let newFilename = saveAvatarData(rawData, for: id) {
+                profiles[index].avatarFilename = newFilename
+                removeAvatarFile(named: previousFilename)
+            }
+        case .remove:
+            profiles[index].avatarFilename = nil
+            removeAvatarFile(named: previousFilename)
+        }
+
         saveProfilesMetadata()
     }
 
@@ -163,6 +206,7 @@ final class ProfileManager {
         guard profiles.count > 1,
               let index = profiles.firstIndex(where: { $0.id == id }) else { return }
 
+        let removed = profiles[index]
         let fallback = profiles.first(where: { $0.id != id }) ?? .defaultProfile
         if activeProfileID == id {
             select(fallback)
@@ -170,6 +214,7 @@ final class ProfileManager {
 
         profiles.remove(at: index)
         containerCache.removeValue(forKey: id)
+        removeAvatarFile(named: removed.avatarFilename)
         saveProfilesMetadata()
 
         if !inMemoryOnly && id != FeedProfile.defaultID {
@@ -182,6 +227,130 @@ final class ProfileManager {
             for fileURL in sidecars {
                 try? FileManager.default.removeItem(at: fileURL)
             }
+        }
+    }
+
+    func avatarImage(for profile: FeedProfile) -> Image? {
+        guard let filename = profile.avatarFilename else { return nil }
+        if let cached = avatarCache[filename] {
+            return cached
+        }
+        let data: Data?
+        if inMemoryOnly {
+            data = inMemoryAvatarData[filename]
+        } else {
+            let fileURL = avatarsDirectory.appendingPathComponent(filename)
+            data = try? Data(contentsOf: fileURL)
+        }
+        guard let data, let image = Self.swiftUIImage(from: data) else { return nil }
+        avatarCache[filename] = image
+        return image
+    }
+
+    static func swiftUIImage(from data: Data) -> Image? {
+        #if canImport(UIKit)
+        guard let uiImage = UIImage(data: data) else { return nil }
+        return Image(uiImage: uiImage)
+        #elseif canImport(AppKit)
+        guard let nsImage = NSImage(data: data) else { return nil }
+        return Image(nsImage: nsImage)
+        #else
+        return nil
+        #endif
+    }
+
+    /// Center-crops any image into a compact 256x256 JPEG suitable for crisp avatar badges.
+    static func normalizeAvatarData(_ rawData: Data, maxDimension: CGFloat = 256) -> Data? {
+        #if canImport(UIKit)
+        guard let uiImage = UIImage(data: rawData) else { return nil }
+        let width = uiImage.size.width
+        let height = uiImage.size.height
+        guard width > 0, height > 0 else { return nil }
+
+        let targetSide = min(maxDimension, max(width, height))
+        let scale = max(targetSide / width, targetSide / height)
+        let scaledSize = CGSize(width: width * scale, height: height * scale)
+        let origin = CGPoint(
+            x: (targetSide - scaledSize.width) * 0.5,
+            y: (targetSide - scaledSize.height) * 0.5
+        )
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: targetSide, height: targetSide), format: format)
+        let rendered = renderer.image { _ in
+            uiImage.draw(in: CGRect(origin: origin, size: scaledSize))
+        }
+        return rendered.jpegData(compressionQuality: 0.86)
+        #elseif canImport(AppKit)
+        guard let nsImage = NSImage(data: rawData) else { return nil }
+        let sourceSize = nsImage.size
+        guard sourceSize.width > 0, sourceSize.height > 0 else { return nil }
+
+        let targetSide = Int(min(maxDimension, max(sourceSize.width, sourceSize.height)))
+        guard targetSide > 0,
+              let rep = NSBitmapImageRep(
+                  bitmapDataPlanes: nil,
+                  pixelsWide: targetSide,
+                  pixelsHigh: targetSide,
+                  bitsPerSample: 8,
+                  samplesPerPixel: 4,
+                  hasAlpha: true,
+                  isPlanar: false,
+                  colorSpaceName: .deviceRGB,
+                  bytesPerRow: 0,
+                  bitsPerPixel: 0
+              ) else { return nil }
+        rep.size = NSSize(width: targetSide, height: targetSide)
+
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+
+        let side = CGFloat(targetSide)
+        let scale = max(side / sourceSize.width, side / sourceSize.height)
+        let scaledSize = NSSize(width: sourceSize.width * scale, height: sourceSize.height * scale)
+        let destRect = NSRect(
+            x: (side - scaledSize.width) * 0.5,
+            y: (side - scaledSize.height) * 0.5,
+            width: scaledSize.width,
+            height: scaledSize.height
+        )
+        nsImage.draw(in: destRect, from: NSRect(origin: .zero, size: sourceSize), operation: .copy, fraction: 1.0)
+        return rep.representation(using: .jpeg, properties: [.compressionFactor: 0.86])
+        #else
+        return rawData
+        #endif
+    }
+
+    private func saveAvatarData(_ rawData: Data, for profileID: String) -> String? {
+        guard let normalized = Self.normalizeAvatarData(rawData) else { return nil }
+        let shortID = String(UUID().uuidString.lowercased().prefix(8))
+        let filename = "\(profileID)-\(shortID).jpg"
+        if inMemoryOnly {
+            inMemoryAvatarData[filename] = normalized
+        } else {
+            try? FileManager.default.createDirectory(at: avatarsDirectory, withIntermediateDirectories: true)
+            let destination = avatarsDirectory.appendingPathComponent(filename)
+            do {
+                try normalized.write(to: destination, options: .atomic)
+            } catch {
+                return nil
+            }
+        }
+        if let image = Self.swiftUIImage(from: normalized) {
+            avatarCache[filename] = image
+        }
+        return filename
+    }
+
+    private func removeAvatarFile(named filename: String?) {
+        guard let filename else { return }
+        avatarCache.removeValue(forKey: filename)
+        inMemoryAvatarData.removeValue(forKey: filename)
+        if !inMemoryOnly {
+            let fileURL = avatarsDirectory.appendingPathComponent(filename)
+            try? FileManager.default.removeItem(at: fileURL)
         }
     }
 
@@ -270,6 +439,29 @@ final class ProfileManager {
             select(target)
         }
 
+        if let nameForAvatar = AppSettings.launchValue("--sim-set-profile-avatar", in: args),
+           let target = profiles.first(where: { $0.name.compare(nameForAvatar, options: .caseInsensitive) == .orderedSame }),
+           let artwork = Self.sampleArtworkAvatarData(for: target) {
+            updateProfile(
+                id: target.id,
+                name: target.name,
+                icon: target.icon,
+                colorName: target.colorName,
+                avatarUpdate: .set(artwork)
+            )
+        }
+
+        if let nameToClearAvatar = AppSettings.launchValue("--sim-clear-profile-avatar", in: args),
+           let target = profiles.first(where: { $0.name.compare(nameToClearAvatar, options: .caseInsensitive) == .orderedSame }) {
+            updateProfile(
+                id: target.id,
+                name: target.name,
+                icon: target.icon,
+                colorName: target.colorName,
+                avatarUpdate: .remove
+            )
+        }
+
         if let seedSpec = AppSettings.launchValue("--sim-seed-profile-feed", in: args) {
             seedSimulatorFeed(spec: seedSpec)
         }
@@ -277,6 +469,66 @@ final class ProfileManager {
         if args.contains("--sim-open-profiles") {
             presentedSheetMode = .manage
         }
+    }
+
+    private static func sampleArtworkAvatarData(for profile: FeedProfile) -> Data? {
+        let initial = String(profile.name.prefix(1)).uppercased()
+        #if canImport(UIKit)
+        let size = CGSize(width: 256, height: 256)
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: size, format: format)
+        let image = renderer.image { ctx in
+            let cg = ctx.cgContext
+            let colors = [
+                UIColor(red: 0.06, green: 0.49, blue: 0.65, alpha: 1).cgColor,
+                UIColor(red: 0.25, green: 0.31, blue: 0.86, alpha: 1).cgColor
+            ] as CFArray
+            if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1]) {
+                cg.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: 256, y: 256), options: [])
+            }
+            UIColor.white.withAlphaComponent(0.20).setFill()
+            UIBezierPath(ovalIn: CGRect(x: 132, y: -28, width: 156, height: 156)).fill()
+            UIColor(red: 0.99, green: 0.72, blue: 0.30, alpha: 0.32).setFill()
+            UIBezierPath(ovalIn: CGRect(x: -36, y: 146, width: 144, height: 144)).fill()
+
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 120, weight: .bold),
+                .foregroundColor: UIColor.white
+            ]
+            let label = NSAttributedString(string: initial.isEmpty ? "C" : initial, attributes: attrs)
+            let labelSize = label.size()
+            label.draw(at: CGPoint(x: (size.width - labelSize.width) * 0.5, y: (size.height - labelSize.height) * 0.5))
+        }
+        return image.jpegData(compressionQuality: 0.88)
+        #elseif canImport(AppKit)
+        let size = NSSize(width: 256, height: 256)
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 256, pixelsHigh: 256,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ) else { return nil }
+        rep.size = size
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        let grad = NSGradient(
+            starting: NSColor(calibratedRed: 0.06, green: 0.49, blue: 0.65, alpha: 1),
+            ending: NSColor(calibratedRed: 0.25, green: 0.31, blue: 0.86, alpha: 1)
+        )
+        grad?.draw(in: NSRect(origin: .zero, size: size), angle: 45)
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 120, weight: .bold),
+            .foregroundColor: NSColor.white
+        ]
+        let label = NSAttributedString(string: initial.isEmpty ? "C" : initial, attributes: attrs)
+        let labelSize = label.size()
+        label.draw(at: NSPoint(x: (size.width - labelSize.width) * 0.5, y: (size.height - labelSize.height) * 0.5))
+        return rep.representation(using: .jpeg, properties: [.compressionFactor: 0.88])
+        #else
+        return nil
+        #endif
     }
 
     private func seedSimulatorFeed(spec: String) {

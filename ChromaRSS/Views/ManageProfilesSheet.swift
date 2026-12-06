@@ -1,4 +1,6 @@
 import SwiftUI
+import PhotosUI
+import UniformTypeIdentifiers
 
 struct ManageProfilesSheet: View {
     let initialMode: ManageProfilesMode
@@ -11,10 +13,20 @@ struct ManageProfilesSheet: View {
     @State private var newName = ""
     @State private var newIcon = "briefcase.fill"
     @State private var newColorName = AccentStyle.ocean.rawValue
+    @State private var newPhotoItem: PhotosPickerItem?
+    @State private var newAvatarData: Data?
+
     @State private var editingProfile: FeedProfile?
     @State private var editName = ""
     @State private var editIcon = FeedProfile.iconOptions[0]
     @State private var editColorName = AccentStyle.indigo.rawValue
+    @State private var editPhotoItem: PhotosPickerItem?
+    @State private var editAvatarData: Data?
+    @State private var editRemoveAvatar = false
+
+    @State private var showFileImporter = false
+    @State private var fileImporterForEdit = false
+    @State private var importError: String?
     @State private var pendingDeleteProfile: FeedProfile?
     @State private var hasAppliedInitialFocus = false
     @FocusState private var isNewNameFocused: Bool
@@ -81,6 +93,32 @@ struct ManageProfilesSheet: View {
             } message: { profile in
                 Text("Delete Profile \"\(profile.name)\"? All feeds and folders inside this profile will be permanently deleted. Your Chrome extensions stay intact.")
             }
+            .alert(
+                "Unable to Load Image",
+                isPresented: Binding(
+                    get: { importError != nil },
+                    set: { if !$0 { importError = nil } }
+                )
+            ) {
+                Button("OK", role: .cancel) { importError = nil }
+            } message: {
+                Text(importError ?? "")
+            }
+            .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.image]) { result in
+                loadAvatarFromFile(result, forEditing: fileImporterForEdit)
+            }
+            .onChange(of: newPhotoItem) { _, item in
+                guard let item else { return }
+                Task { @MainActor in
+                    await loadAvatarFromPhotoPicker(item, forEditing: false)
+                }
+            }
+            .onChange(of: editPhotoItem) { _, item in
+                guard let item else { return }
+                Task { @MainActor in
+                    await loadAvatarFromPhotoPicker(item, forEditing: true)
+                }
+            }
             .onAppear {
                 guard !hasAppliedInitialFocus else { return }
                 hasAppliedInitialFocus = true
@@ -143,6 +181,23 @@ struct ManageProfilesSheet: View {
                 }
             }
 
+            avatarPickerSection(
+                profile: nil,
+                previewIcon: newIcon,
+                previewAccent: selectedNewAccent,
+                pickedData: newAvatarData,
+                isRemoved: false,
+                photoSelection: $newPhotoItem,
+                onChooseFile: {
+                    fileImporterForEdit = false
+                    showFileImporter = true
+                },
+                onRemove: {
+                    newAvatarData = nil
+                    newPhotoItem = nil
+                }
+            )
+
             iconAndColorPickers(selectedIcon: $newIcon, selectedColorName: $newColorName)
 
             Button {
@@ -150,6 +205,7 @@ struct ManageProfilesSheet: View {
                     name: trimmedNewName,
                     icon: newIcon,
                     colorName: newColorName,
+                    avatarData: newAvatarData,
                     switchImmediately: true
                 )
                 dismiss()
@@ -201,14 +257,7 @@ struct ManageProfilesSheet: View {
                 dismiss()
             } label: {
                 HStack(spacing: ChromaSpacing.s) {
-                    ZStack {
-                        Circle()
-                            .fill(profile.accentStyle.color.opacity(0.18))
-                            .frame(width: 36, height: 36)
-                        Image(systemName: profile.icon)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(profile.accentStyle.color)
-                    }
+                    ProfileAvatarView(profile: profile, size: 38)
 
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
@@ -242,6 +291,9 @@ struct ManageProfilesSheet: View {
                 editName = profile.name
                 editIcon = profile.icon
                 editColorName = profile.colorName
+                editPhotoItem = nil
+                editAvatarData = nil
+                editRemoveAvatar = false
                 withAnimation(.snappy(duration: 0.2)) {
                     editingProfile = profile
                 }
@@ -291,6 +343,24 @@ struct ManageProfilesSheet: View {
                     .strokeBorder(theme.borderColor, lineWidth: 1)
             )
 
+            avatarPickerSection(
+                profile: profile,
+                previewIcon: editIcon,
+                previewAccent: editAccent,
+                pickedData: editAvatarData,
+                isRemoved: editRemoveAvatar,
+                photoSelection: $editPhotoItem,
+                onChooseFile: {
+                    fileImporterForEdit = true
+                    showFileImporter = true
+                },
+                onRemove: {
+                    editAvatarData = nil
+                    editPhotoItem = nil
+                    editRemoveAvatar = true
+                }
+            )
+
             iconAndColorPickers(selectedIcon: $editIcon, selectedColorName: $editColorName)
 
             HStack(spacing: ChromaSpacing.s) {
@@ -303,11 +373,20 @@ struct ManageProfilesSheet: View {
                 .frame(maxWidth: .infinity)
 
                 Button("Save Changes") {
+                    let avatarUpdate: ProfileAvatarUpdate
+                    if let editAvatarData {
+                        avatarUpdate = .set(editAvatarData)
+                    } else if editRemoveAvatar {
+                        avatarUpdate = .remove
+                    } else {
+                        avatarUpdate = .keep
+                    }
                     profileManager.updateProfile(
                         id: profile.id,
                         name: trimmedEdit,
                         icon: editIcon,
-                        colorName: editColorName
+                        colorName: editColorName,
+                        avatarUpdate: avatarUpdate
                     )
                     withAnimation(.snappy(duration: 0.2)) {
                         editingProfile = nil
@@ -389,6 +468,116 @@ struct ManageProfilesSheet: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel(style.title)
                 }
+            }
+        }
+    }
+
+    private func avatarPickerSection(
+        profile: FeedProfile?,
+        previewIcon: String,
+        previewAccent: AccentStyle,
+        pickedData: Data?,
+        isRemoved: Bool,
+        photoSelection: Binding<PhotosPickerItem?>,
+        onChooseFile: @escaping () -> Void,
+        onRemove: @escaping () -> Void
+    ) -> some View {
+        let hasCustomPhoto = pickedData != nil || (!isRemoved && profile.flatMap { profileManager.avatarImage(for: $0) } != nil)
+
+        return HStack(spacing: ChromaSpacing.m) {
+            ProfileAvatarView(
+                profile: isRemoved ? nil : profile,
+                size: 58,
+                overrideImageData: pickedData,
+                overrideIcon: previewIcon,
+                overrideAccent: previewAccent
+            )
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Profile Photo")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Text("Custom image or pick an icon below")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+
+                HStack(spacing: ChromaSpacing.xs) {
+                    PhotosPicker(selection: photoSelection, matching: .images, photoLibrary: .shared()) {
+                        Label("Photos", systemImage: "photo.on.rectangle.angled")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    Button {
+                        onChooseFile()
+                    } label: {
+                        Label("Files", systemImage: "folder")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    if hasCustomPhoto {
+                        Button(role: .destructive) {
+                            onRemove()
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .accessibilityLabel("Remove Profile Photo")
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func loadAvatarFromPhotoPicker(_ item: PhotosPickerItem, forEditing: Bool) async {
+        do {
+            guard let rawData = try await item.loadTransferable(type: Data.self) else {
+                importError = "The selected photo could not be read."
+                return
+            }
+            guard let normalized = ProfileManager.normalizeAvatarData(rawData) else {
+                importError = "The selected photo format is not supported."
+                return
+            }
+            if forEditing {
+                editAvatarData = normalized
+                editRemoveAvatar = false
+                editPhotoItem = nil
+            } else {
+                newAvatarData = normalized
+                newPhotoItem = nil
+            }
+        } catch {
+            importError = error.localizedDescription
+        }
+    }
+
+    private func loadAvatarFromFile(_ result: Result<URL, Error>, forEditing: Bool) {
+        do {
+            let url = try result.get()
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            let rawData = try Data(contentsOf: url)
+            guard let normalized = ProfileManager.normalizeAvatarData(rawData) else {
+                importError = "Selected file is not a valid image."
+                return
+            }
+            if forEditing {
+                editAvatarData = normalized
+                editRemoveAvatar = false
+            } else {
+                newAvatarData = normalized
+            }
+        } catch {
+            if (error as NSError).code != NSUserCancelledError {
+                importError = error.localizedDescription
             }
         }
     }

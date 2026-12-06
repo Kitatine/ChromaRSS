@@ -39,9 +39,7 @@ struct ProfileSwitcherButton: View {
             }
         } label: {
             HStack(spacing: 5) {
-                Image(systemName: active.icon)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(active.accentStyle.color)
+                ProfileAvatarView(profile: active, size: 18)
                 Text(active.name)
                     .font(.caption.weight(.semibold))
                     .lineLimit(1)

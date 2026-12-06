@@ -22,13 +22,7 @@ struct SettingsView: View {
             Form {
                 Section {
                     HStack(spacing: ChromaSpacing.s) {
-                        ZStack {
-                            Circle()
-                                .fill(profileManager.activeProfile.accentStyle.color.opacity(0.18))
-                                .frame(width: 34, height: 34)
-                            Image(systemName: profileManager.activeProfile.icon)
-                                .foregroundStyle(profileManager.activeProfile.accentStyle.color)
-                        }
+                        ProfileAvatarView(profile: profileManager.activeProfile, size: 36)
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 6) {
                                 Text(profileManager.activeProfile.name)

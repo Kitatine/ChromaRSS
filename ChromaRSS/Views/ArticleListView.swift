@@ -406,7 +406,16 @@ struct ArticleListView: View {
         } else if showEmptyStarterButton && scopedArticles.isEmpty {
             let activeProfile = profileManager.activeProfile
             ContentUnavailableView {
-                Label("\(activeProfile.name) is Empty", systemImage: activeProfile.isDefault ? "newspaper" : activeProfile.icon)
+                VStack(spacing: ChromaSpacing.xs) {
+                    if profileManager.avatarImage(for: activeProfile) != nil {
+                        ProfileAvatarView(profile: activeProfile, size: 60)
+                    } else {
+                        Image(systemName: activeProfile.isDefault ? "newspaper" : activeProfile.icon)
+                            .font(.system(size: 42, weight: .semibold))
+                            .foregroundStyle(activeProfile.accentStyle.color)
+                    }
+                    Text("\(activeProfile.name) is Empty")
+                }
             } description: {
                 Text(activeProfile.isDefault
                      ? "Load starter feeds—including tech blogs and foreign-language sites—to start reading with Chrome extensions."

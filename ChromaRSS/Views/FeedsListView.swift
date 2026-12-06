@@ -105,19 +105,13 @@ struct FeedsListView: View {
         return ScrollView {
             VStack(spacing: ChromaSpacing.l) {
                 VStack(spacing: ChromaSpacing.s) {
-                    Image(systemName: activeProfile.isDefault ? "dot.radiowaves.up.forward" : activeProfile.icon)
-                        .font(.system(size: 40, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 72, height: 72)
-                        .background(
-                            LinearGradient(
-                                colors: [activeProfile.accentStyle.color, activeProfile.accentStyle.secondaryColor],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
-                            in: RoundedRectangle(cornerRadius: ChromaRadius.xl)
-                        )
-                        .accessibilityHidden(true)
+                    ProfileAvatarView(
+                        profile: activeProfile,
+                        size: 72,
+                        cornerRadius: ChromaRadius.xl,
+                        overrideIcon: activeProfile.isDefault ? "dot.radiowaves.up.forward" : activeProfile.icon,
+                        isFilledBadge: true
+                    )
 
                     Text("\(activeProfile.name) Workspace")
                         .font(.title2.bold())

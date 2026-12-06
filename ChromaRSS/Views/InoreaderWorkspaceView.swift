@@ -243,13 +243,10 @@ struct InoreaderWorkspaceView: View {
                 Button {
                     profileManager.presentedSheetMode = .manage
                 } label: {
-                    HStack {
-                        Label {
-                            Text("Profile: \(profileManager.activeProfile.name)")
-                        } icon: {
-                            Image(systemName: profileManager.activeProfile.icon)
-                                .foregroundStyle(profileManager.activeProfile.accentStyle.color)
-                        }
+                    HStack(spacing: ChromaSpacing.xs) {
+                        ProfileAvatarView(profile: profileManager.activeProfile, size: 20)
+                        Text("Profile: \(profileManager.activeProfile.name)")
+                            .lineLimit(1)
                         Spacer()
                         Text("\(profileManager.profiles.count)")
                             .font(.caption.bold())
