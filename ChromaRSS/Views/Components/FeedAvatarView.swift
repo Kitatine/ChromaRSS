@@ -10,17 +10,10 @@ struct FeedAvatarView: View {
     var body: some View {
         Group {
             if let url = resolvedIconURL {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image
-                            .resizable()
-                            .scaledToFill()
-                            .background(.white)
-                    default:
-                        monogram
-                    }
+                CachedAsyncImage(url: url, maxPixelSize: Int(max(48, size * 3))) {
+                    monogram
                 }
+                .background(.white)
             } else {
                 monogram
             }

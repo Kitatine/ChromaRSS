@@ -184,11 +184,37 @@ struct FeedsListView: View {
         }
     }
 
+    private struct LibraryArticleStats {
+        var unreadCount = 0
+        var todayCount = 0
+        var savedCount = 0
+        var unreadByFeedURL: [String: Int] = [:]
+    }
+
+    private func computeStats() -> LibraryArticleStats {
+        let startOfToday = Calendar.current.startOfDay(for: Date())
+        var stats = LibraryArticleStats()
+        for article in allArticles {
+            if !article.isRead {
+                stats.unreadCount += 1
+                stats.unreadByFeedURL[article.feedURL, default: 0] += 1
+            }
+            if article.sortDate >= startOfToday {
+                stats.todayCount += 1
+            }
+            if article.isStarred {
+                stats.savedCount += 1
+            }
+        }
+        return stats
+    }
+
     private var feedsDashboard: some View {
-        ScrollView {
+        let stats = computeStats()
+        return ScrollView {
             VStack(alignment: .leading, spacing: ChromaSpacing.l) {
-                smartGrid
-                subscriptionsSection
+                smartGrid(stats: stats)
+                subscriptionsSection(stats: stats)
             }
             .padding(ChromaSpacing.m)
             .frame(maxWidth: 760)
@@ -197,10 +223,7 @@ struct FeedsListView: View {
         .refreshable { await sync.refreshAll(feeds: feeds, in: modelContext) }
     }
 
-    private var smartGrid: some View {
-        let unreadCount = allArticles.filter { !$0.isRead }.count
-        let todayCount = allArticles.filter { Calendar.current.isDateInToday($0.sortDate) }.count
-        let savedCount = allArticles.filter(\.isStarred).count
+    private func smartGrid(stats: LibraryArticleStats) -> some View {
         let columns = [GridItem(.flexible(), spacing: ChromaSpacing.s), GridItem(.flexible(), spacing: ChromaSpacing.s)]
 
         return LazyVGrid(columns: columns, spacing: ChromaSpacing.s) {
@@ -208,7 +231,7 @@ struct FeedsListView: View {
                 ArticleListView(scope: .unread, title: "Unread")
             } label: {
                 SmartStreamTile(title: "Unread", subtitle: "Waiting to read", systemImage: "circle.inset.filled",
-                                tint: ChromaPalette.unreadIndigo, count: unreadCount)
+                                tint: ChromaPalette.unreadIndigo, count: stats.unreadCount)
             }
             .buttonStyle(.plain)
 
@@ -216,7 +239,7 @@ struct FeedsListView: View {
                 ArticleListView(scope: .today, title: "Today")
             } label: {
                 SmartStreamTile(title: "Today", subtitle: "Fresh stories", systemImage: "sun.max.fill",
-                                tint: ChromaPalette.teal, count: todayCount)
+                                tint: ChromaPalette.teal, count: stats.todayCount)
             }
             .buttonStyle(.plain)
 
@@ -224,7 +247,7 @@ struct FeedsListView: View {
                 ArticleListView(scope: .starred, title: "Saved")
             } label: {
                 SmartStreamTile(title: "Saved", subtitle: "Bookmarks", systemImage: "bookmark.fill",
-                                tint: ChromaPalette.starAmber, count: savedCount)
+                                tint: ChromaPalette.starAmber, count: stats.savedCount)
             }
             .buttonStyle(.plain)
 
@@ -238,9 +261,10 @@ struct FeedsListView: View {
         }
     }
 
-    private var subscriptionsSection: some View {
+    private func subscriptionsSection(stats: LibraryArticleStats) -> some View {
         let groups = Dictionary(grouping: feeds) { FeedGrouping.folderName(for: $0) }
         let allFolders = groups.keys.sorted()
+        let existingFolderList = FeedGrouping.existingFolderNames(from: feeds)
         let visibleFolders: [String] = if let selectedGroup, allFolders.contains(selectedGroup) {
             [selectedGroup]
         } else {
@@ -316,7 +340,7 @@ struct FeedsListView: View {
 
             ForEach(visibleFolders, id: \.self) { folder in
                 let folderFeeds = groups[folder] ?? []
-                let folderUnread = folderFeeds.reduce(0) { $0 + $1.unreadCount }
+                let folderUnread = folderFeeds.reduce(0) { $0 + (stats.unreadByFeedURL[$1.feedURL] ?? 0) }
                 let isCollapsed = collapsedFolders.contains(folder) && selectedGroup == nil
 
                 VStack(spacing: 0) {
@@ -379,7 +403,11 @@ struct FeedsListView: View {
                     if !isCollapsed {
                         Divider()
                         ForEach(Array(folderFeeds.enumerated()), id: \.element.id) { index, feed in
-                            feedRowContainer(feed, existingFolders: FeedGrouping.existingFolderNames(from: feeds))
+                            feedRowContainer(
+                                feed,
+                                unreadCount: stats.unreadByFeedURL[feed.feedURL] ?? 0,
+                                existingFolders: existingFolderList
+                            )
                             if index < folderFeeds.count - 1 {
                                 Divider().padding(.leading, 56)
                             }
@@ -391,7 +419,7 @@ struct FeedsListView: View {
         }
     }
 
-    private func feedRowContainer(_ feed: Feed, existingFolders: [String]) -> some View {
+    private func feedRowContainer(_ feed: Feed, unreadCount: Int, existingFolders: [String]) -> some View {
         HStack(spacing: 0) {
             if isEditingFeeds {
                 Button(role: .destructive) {
@@ -413,7 +441,7 @@ struct FeedsListView: View {
             NavigationLink {
                 ArticleListView(scope: .feed(feed.feedURL), title: feed.title)
             } label: {
-                feedRow(feed)
+                feedRow(feed, unreadCount: unreadCount)
             }
             .buttonStyle(.plain)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -501,7 +529,7 @@ struct FeedsListView: View {
         }
     }
 
-    private func feedRow(_ feed: Feed) -> some View {
+    private func feedRow(_ feed: Feed, unreadCount: Int) -> some View {
         HStack(spacing: ChromaSpacing.s) {
             FeedAvatarView(title: feed.title, siteURL: feed.siteURL, feedURL: feed.feedURL, iconURL: feed.iconURL, size: 32)
             VStack(alignment: .leading, spacing: 2) {
@@ -517,8 +545,8 @@ struct FeedsListView: View {
                 }
             }
             Spacer(minLength: 0)
-            if feed.unreadCount > 0 {
-                Text("\(feed.unreadCount)")
+            if unreadCount > 0 {
+                Text("\(unreadCount)")
                     .font(.caption.bold())
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 8)

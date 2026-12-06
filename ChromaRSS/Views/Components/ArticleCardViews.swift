@@ -81,8 +81,7 @@ struct MagazineArticleRow: View {
     }
 
     private var articleExcerpt: String? {
-        guard let raw = article.summary ?? article.contentHTML else { return nil }
-        return HTMLTextExtractor.plainText(from: raw, maxLength: 180)
+        ArticleExcerptCache.shared.excerpt(for: article, maxLength: 180)
     }
 }
 
@@ -161,15 +160,8 @@ struct HeroCardArticleView: View {
     @ViewBuilder
     private var heroBanner: some View {
         if let imageURL = article.imageURL, let url = URL(string: imageURL) {
-            AsyncImage(url: url) { phase in
-                switch phase {
-                case .success(let image):
-                    image
-                        .resizable()
-                        .scaledToFill()
-                default:
-                    gradientPlaceholder
-                }
+            CachedAsyncImage(url: url, maxPixelSize: 900) {
+                gradientPlaceholder
             }
             .frame(height: 170)
             .frame(maxWidth: .infinity)
@@ -189,8 +181,7 @@ struct HeroCardArticleView: View {
     }
 
     private var articleExcerpt: String? {
-        guard let raw = article.summary ?? article.contentHTML else { return nil }
-        return HTMLTextExtractor.plainText(from: raw, maxLength: 240)
+        ArticleExcerptCache.shared.excerpt(for: article, maxLength: 240)
     }
 }
 
@@ -233,7 +224,7 @@ struct CompactArticleRow: View {
             }
 
             if let date = article.publishedAt {
-                Text(date, format: .relative(presentation: .named))
+                Text(CompactDateFormatter.relativeString(from: date))
                     .font(.caption)
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
@@ -286,7 +277,7 @@ private struct ArticleSourceLine: View {
                     .accessibilityHidden(true)
             }
             if let date = article.publishedAt {
-                Text(date, style: .relative)
+                Text(CompactDateFormatter.relativeString(from: date))
                     .font(.caption)
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
@@ -303,16 +294,9 @@ private struct ArticleThumbnail: View {
 
     var body: some View {
         let pair = ChromaPalette.gradientColors(for: seed)
-        AsyncImage(url: url) { phase in
-            switch phase {
-            case .success(let image):
-                image
-                    .resizable()
-                    .scaledToFill()
-            default:
-                LinearGradient(colors: [pair.0.opacity(0.22), pair.1.opacity(0.14)],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
-            }
+        CachedAsyncImage(url: url, maxPixelSize: Int(max(width, height) * 3)) {
+            LinearGradient(colors: [pair.0.opacity(0.22), pair.1.opacity(0.14)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
         }
         .frame(width: width, height: height)
         .clipShape(RoundedRectangle(cornerRadius: ChromaRadius.m))

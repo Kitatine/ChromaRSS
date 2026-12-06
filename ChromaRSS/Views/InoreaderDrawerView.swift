@@ -38,21 +38,35 @@ struct InoreaderDrawerView: View {
         return theme.surfaceColor
     }
 
-    private var unreadCount: Int {
-        allArticles.filter { !$0.isRead }.count
+    private struct DrawerArticleStats {
+        var unreadCount = 0
+        var todayCount = 0
+        var savedCount = 0
+        var unreadByFeedURL: [String: Int] = [:]
     }
 
-    private var todayCount: Int {
-        allArticles.filter { Calendar.current.isDateInToday($0.sortDate) }.count
-    }
-
-    private var savedCount: Int {
-        allArticles.filter(\.isStarred).count
+    private func computeStats() -> DrawerArticleStats {
+        let startOfToday = Calendar.current.startOfDay(for: Date())
+        var stats = DrawerArticleStats()
+        for article in allArticles {
+            if !article.isRead {
+                stats.unreadCount += 1
+                stats.unreadByFeedURL[article.feedURL, default: 0] += 1
+            }
+            if article.sortDate >= startOfToday {
+                stats.todayCount += 1
+            }
+            if article.isStarred {
+                stats.savedCount += 1
+            }
+        }
+        return stats
     }
 
     var body: some View {
         let groups = Dictionary(grouping: feeds) { FeedGrouping.folderName(for: $0) }
         let sortedFolders = groups.keys.sorted()
+        let stats = computeStats()
 
         VStack(spacing: 0) {
             profileHeader
@@ -65,7 +79,7 @@ struct InoreaderDrawerView: View {
 
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    smartStreamsSection
+                    smartStreamsSection(stats: stats)
 
                     Divider()
                         .opacity(isDark ? 0.35 : 0.65)
@@ -93,7 +107,8 @@ struct InoreaderDrawerView: View {
                         ForEach(sortedFolders, id: \.self) { folder in
                             folderAccordion(
                                 folder: folder,
-                                folderFeeds: groups[folder] ?? []
+                                folderFeeds: groups[folder] ?? [],
+                                unreadByFeedURL: stats.unreadByFeedURL
                             )
                         }
                     }
@@ -148,16 +163,8 @@ struct InoreaderDrawerView: View {
 
     @ViewBuilder
     private var drawerBackground: some View {
-        ZStack {
-            if surfaceStyle == .solid {
-                drawerFill
-            } else {
-                drawerFill.opacity(isDark ? 0.90 : 0.82)
-                Rectangle()
-                    .fill(surfaceStyle == .liquidGlass ? .ultraThinMaterial : .regularMaterial)
-            }
-        }
-        .ignoresSafeArea()
+        (surfaceStyle == .solid ? drawerFill : drawerFill.opacity(isDark ? 0.96 : 0.94))
+            .ignoresSafeArea()
     }
 
     private var profileHeader: some View {
@@ -257,12 +264,12 @@ struct InoreaderDrawerView: View {
         .background(isDark ? Color.white.opacity(0.035) : Color.black.opacity(0.03))
     }
 
-    private var smartStreamsSection: some View {
+    private func smartStreamsSection(stats: DrawerArticleStats) -> some View {
         VStack(spacing: 0) {
-            smartStreamRow(title: "All Articles", systemImage: "newspaper", count: unreadCount, item: .all)
-            smartStreamRow(title: "Unread", systemImage: "circle.inset.filled", count: unreadCount, item: .unread)
-            smartStreamRow(title: "Today", systemImage: "sun.max", count: todayCount, item: .today)
-            smartStreamRow(title: "Read later", systemImage: "bookmark", count: savedCount, item: .saved)
+            smartStreamRow(title: "All Articles", systemImage: "newspaper", count: stats.unreadCount, item: .all)
+            smartStreamRow(title: "Unread", systemImage: "circle.inset.filled", count: stats.unreadCount, item: .unread)
+            smartStreamRow(title: "Today", systemImage: "sun.max", count: stats.todayCount, item: .today)
+            smartStreamRow(title: "Read later", systemImage: "bookmark", count: stats.savedCount, item: .saved)
             drawerUtilityRow(title: "Library", systemImage: "square.grid.2x2", badgeCount: 0, badgeAccent: accent.color) {
                 closeAndRun { onSelectTab("library") }
             }
@@ -397,8 +404,12 @@ struct InoreaderDrawerView: View {
         .padding(.vertical, ChromaSpacing.xs)
     }
 
-    private func folderAccordion(folder: String, folderFeeds: [Feed]) -> some View {
-        let folderUnread = folderFeeds.reduce(0) { $0 + $1.unreadCount }
+    private func folderAccordion(
+        folder: String,
+        folderFeeds: [Feed],
+        unreadByFeedURL: [String: Int]
+    ) -> some View {
+        let folderUnread = folderFeeds.reduce(0) { $0 + (unreadByFeedURL[$1.feedURL] ?? 0) }
         let isCollapsed = collapsedFolders.contains(folder)
         let isFolderSelected = selection == .folder(folder)
 
@@ -481,7 +492,7 @@ struct InoreaderDrawerView: View {
 
             if !isCollapsed {
                 ForEach(folderFeeds) { feed in
-                    feedRow(feed)
+                    feedRow(feed, unreadCount: unreadByFeedURL[feed.feedURL] ?? 0)
                 }
             }
 
@@ -490,7 +501,7 @@ struct InoreaderDrawerView: View {
         }
     }
 
-    private func feedRow(_ feed: Feed) -> some View {
+    private func feedRow(_ feed: Feed, unreadCount: Int) -> some View {
         let isSelected = selection == .feed(feed.feedURL)
 
         return HStack(spacing: 0) {
@@ -527,8 +538,8 @@ struct InoreaderDrawerView: View {
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                         Spacer(minLength: 0)
-                        if feed.unreadCount > 0 {
-                            Text(formattedCount(feed.unreadCount))
+                        if unreadCount > 0 {
+                            Text(formattedCount(unreadCount))
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(accent.color)
                         }

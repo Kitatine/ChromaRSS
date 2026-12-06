@@ -82,21 +82,33 @@ final class FeedSyncService {
         defer { isRefreshing = false }
         let feedByURL = Dictionary(uniqueKeysWithValues: feeds.map { ($0.feedURL, $0) })
         let urls = feeds.map(\.feedURL)
-        var failures = 0
-        await withTaskGroup(of: (String, ParsedFeed?).self) { group in
+
+        let results: [(String, ParsedFeed?)] = await withTaskGroup(of: (String, ParsedFeed?).self) { group in
             for u in urls {
                 group.addTask { (u, try? await Self.fetch(u)) }
             }
-            for await (url, parsed) in group {
-                guard let parsed else {
-                    failures += 1
-                    continue
-                }
-                if let feed = feedByURL[url] {
-                    apply(parsed, to: feed, in: context)
-                    try? context.save()
-                }
+            var collected: [(String, ParsedFeed?)] = []
+            collected.reserveCapacity(urls.count)
+            for await item in group {
+                collected.append(item)
             }
+            return collected
+        }
+
+        var failures = 0
+        var dirty = false
+        for (url, parsed) in results {
+            guard let parsed else {
+                failures += 1
+                continue
+            }
+            if let feed = feedByURL[url] {
+                apply(parsed, to: feed, in: context)
+                dirty = true
+            }
+        }
+        if dirty {
+            try? context.save()
         }
         lastError = failures > 0 ? "\(failures) feed(s) failed to refresh." : nil
     }
@@ -135,7 +147,7 @@ final class FeedSyncService {
         feed.iconURL = parsed.iconURL ?? feed.iconURL
         feed.lastUpdated = Date()
         let existing = Set(feed.articles.map(\.uniqueKey))
-        for a in parsed.articles {
+        for a in parsed.articles.prefix(150) {
             let key = "\(feed.feedURL)|\(a.guid)"
             if existing.contains(key) { continue }
             let article = Article(feedURL: feed.feedURL, guid: a.guid, title: a.title, link: a.link, author: a.author,

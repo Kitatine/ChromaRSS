@@ -61,21 +61,47 @@ public struct OPMLOutlineItem: Sendable, Equatable {
 }
 
 public enum HTMLTextExtractor {
+    private static let scriptStyleRegex = try? NSRegularExpression(pattern: "(?is)<(script|style)[^>]*>.*?</\\1>")
+    private static let blockBreakRegex = try? NSRegularExpression(pattern: "(?i)(</p>|<br\\s*/?>|</div>|</h[1-6]>|</li>|</blockquote>)")
+    private static let tagRegex = try? NSRegularExpression(pattern: "<[^>]+>")
+    private static let horizontalSpaceRegex = try? NSRegularExpression(pattern: "[ \\t\\u{00A0}]+")
+    private static let newlineSpaceRegex = try? NSRegularExpression(pattern: " ?\\n ?")
+    private static let multiNewlineRegex = try? NSRegularExpression(pattern: "\\n{3,}")
+    private static let whitespaceRegex = try? NSRegularExpression(pattern: "\\s+")
+    private static let numericEntityRegex = try? NSRegularExpression(pattern: "&#(x?)([0-9A-Fa-f]+);", options: [.caseInsensitive])
+
     /// Strips tags/scripts/styles, decodes entities and collapses whitespace.
     public static func plainText(from html: String, maxLength: Int = 280, preserveParagraphs: Bool = false) -> String {
-        var s = html
-        s = replace(s, pattern: "(?is)<(script|style)[^>]*>.*?</\\1>", with: " ")
-        if preserveParagraphs {
-            s = replace(s, pattern: "(?i)(</p>|<br\\s*/?>|</div>|</h[1-6]>|</li>|</blockquote>)", with: "\n\n")
+        // Bound full-HTML regex scanning when we only need a short excerpt.
+        let boundedInput: String
+        if !preserveParagraphs && maxLength > 0 && html.utf8.count > 4000 {
+            boundedInput = String(html.prefix(4000))
+        } else {
+            boundedInput = html
         }
-        s = replace(s, pattern: "<[^>]+>", with: " ")
+
+        if !boundedInput.contains("<") && !boundedInput.contains("&") {
+            let collapsed = preserveParagraphs ? boundedInput : replace(boundedInput, regex: whitespaceRegex, with: " ")
+            let trimmed = collapsed.trimmingCharacters(in: .whitespacesAndNewlines)
+            if maxLength > 0, trimmed.count > maxLength {
+                return String(trimmed.prefix(maxLength)).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+            }
+            return trimmed
+        }
+
+        var s = boundedInput
+        s = replace(s, regex: scriptStyleRegex, with: " ")
+        if preserveParagraphs {
+            s = replace(s, regex: blockBreakRegex, with: "\n\n")
+        }
+        s = replace(s, regex: tagRegex, with: " ")
         s = decodeEntities(s)
         if preserveParagraphs {
-            s = replace(s, pattern: "[ \\t\\u{00A0}]+", with: " ")
-            s = replace(s, pattern: " ?\\n ?", with: "\n")
-            s = replace(s, pattern: "\\n{3,}", with: "\n\n")
+            s = replace(s, regex: horizontalSpaceRegex, with: " ")
+            s = replace(s, regex: newlineSpaceRegex, with: "\n")
+            s = replace(s, regex: multiNewlineRegex, with: "\n\n")
         } else {
-            s = replace(s, pattern: "\\s+", with: " ")
+            s = replace(s, regex: whitespaceRegex, with: " ")
         }
         s = s.trimmingCharacters(in: .whitespacesAndNewlines)
         if maxLength > 0, s.count > maxLength {
@@ -89,7 +115,7 @@ public enum HTMLTextExtractor {
         let ns = input as NSString
         var result = ""
         var last = 0
-        if let regex = try? NSRegularExpression(pattern: "&#(x?)([0-9A-Fa-f]+);", options: [.caseInsensitive]) {
+        if let regex = numericEntityRegex {
             for m in regex.matches(in: input, range: NSRange(location: 0, length: ns.length)) {
                 result += ns.substring(with: NSRange(location: last, length: m.range.location - last))
                 let isHex = ns.substring(with: m.range(at: 1)).lowercased() == "x"
@@ -112,8 +138,8 @@ public enum HTMLTextExtractor {
         return result
     }
 
-    static func replace(_ s: String, pattern: String, with template: String) -> String {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return s }
+    static func replace(_ s: String, regex: NSRegularExpression?, with template: String) -> String {
+        guard let regex else { return s }
         let range = NSRange(location: 0, length: (s as NSString).length)
         return regex.stringByReplacingMatches(in: s, range: range, withTemplate: template)
     }

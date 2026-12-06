@@ -11,7 +11,6 @@ struct RootTabView: View {
 
     @State private var streamSelection: WorkspaceSidebarItem = RootTabView.initialStreamSelection()
     @State private var isDrawerOpen: Bool = CommandLine.arguments.contains("--sim-open-drawer")
-    @State private var drawerDragOffset: CGFloat = 0
 
     var body: some View {
         @Bindable var m = manager
@@ -73,33 +72,15 @@ struct RootTabView: View {
                         .transition(.opacity)
                         .zIndex(1)
 
-                    InoreaderDrawerView(
-                        selection: $streamSelection,
-                        isPresented: $isDrawerOpen,
+                    DrawerOverlayHost(
+                        drawerWidth: drawerWidth,
+                        streamSelection: $streamSelection,
+                        isDrawerOpen: $isDrawerOpen,
                         onSelectTab: { tab in
                             profileManager.activeTab = tab
-                        }
+                        },
+                        onClose: closeDrawer
                     )
-                    .frame(width: drawerWidth)
-                    .offset(x: min(0, drawerDragOffset))
-                    .gesture(
-                        DragGesture(minimumDistance: 12, coordinateSpace: .local)
-                            .onChanged { value in
-                                if value.translation.width < 0 {
-                                    drawerDragOffset = value.translation.width
-                                }
-                            }
-                            .onEnded { value in
-                                if value.translation.width < -60 {
-                                    closeDrawer()
-                                } else {
-                                    withAnimation(.spring(response: 0.25, dampingFraction: 0.88)) {
-                                        drawerDragOffset = 0
-                                    }
-                                }
-                            }
-                    )
-                    .transition(.move(edge: .leading))
                     .zIndex(2)
                 }
             }
@@ -187,7 +168,6 @@ struct RootTabView: View {
     }
 
     private func openDrawer() {
-        drawerDragOffset = 0
         withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
             isDrawerOpen = true
         }
@@ -196,7 +176,6 @@ struct RootTabView: View {
     private func closeDrawer() {
         withAnimation(.spring(response: 0.28, dampingFraction: 0.9)) {
             isDrawerOpen = false
-            drawerDragOffset = 0
         }
     }
 
@@ -208,6 +187,46 @@ struct RootTabView: View {
             return .feed(feedURL)
         }
         return .all
+    }
+}
+
+/// Isolates active drag translation state so swiping the drawer does not re-render the main tab hierarchy.
+private struct DrawerOverlayHost: View {
+    let drawerWidth: CGFloat
+    @Binding var streamSelection: WorkspaceSidebarItem
+    @Binding var isDrawerOpen: Bool
+    var onSelectTab: (String) -> Void
+    var onClose: () -> Void
+
+    @State private var dragOffset: CGFloat = 0
+
+    var body: some View {
+        InoreaderDrawerView(
+            selection: $streamSelection,
+            isPresented: $isDrawerOpen,
+            onSelectTab: onSelectTab
+        )
+        .frame(width: drawerWidth)
+        .offset(x: min(0, dragOffset))
+        .gesture(
+            DragGesture(minimumDistance: 12, coordinateSpace: .local)
+                .onChanged { value in
+                    if value.translation.width < 0 {
+                        dragOffset = value.translation.width
+                    }
+                }
+                .onEnded { value in
+                    if value.translation.width < -60 {
+                        dragOffset = 0
+                        onClose()
+                    } else {
+                        withAnimation(.spring(response: 0.25, dampingFraction: 0.88)) {
+                            dragOffset = 0
+                        }
+                    }
+                }
+        )
+        .transition(.move(edge: .leading))
     }
 }
 
