@@ -90,6 +90,93 @@ struct NativeArticleReaderView: View {
         let activeTab = session?.activeTab
         let currentSelection = session?.selectedText ?? ""
 
+        readerWithLifecycle(activeTab: activeTab, currentSelection: currentSelection)
+            .sheet(isPresented: $showSiteLogin) {
+                if let url = itemResolvedURL {
+                    SiteLoginSheet(siteURL: url, siteTitle: itemSourceTitle) {
+                        Task { await fetchFullArticleAndReload(force: true) }
+                    }
+                }
+            }
+            .sheet(item: $bookmarkDraft) { draft in
+                AddBookmarkSheet(draft: draft) { saved in
+                    showStatus(saved.isSnippet ? "Snippet saved to Bookmarks" : "Page saved to Bookmarks")
+                }
+            }
+            .sheet(item: $editingBookmark) { item in
+                AddBookmarkSheet(existingBookmark: item) { _ in
+                    showStatus("Bookmark updated")
+                }
+            }
+    }
+
+    private func readerWithLifecycle(activeTab: BrowserTabAdapter?, currentSelection: String) -> some View {
+        readerWithStyleObservers(
+            readerWithGestureObservers(
+                readerSurface(activeTab: activeTab, currentSelection: currentSelection),
+                activeTab: activeTab
+            )
+        )
+        .navigationTitle("")
+        .chromaInlineTitle()
+        #if os(iOS)
+        .toolbar(isEmbedded ? .automatic : .hidden, for: .tabBar)
+        #endif
+        .toolbar {
+            ToolbarItemGroup(placement: .chromaTrailing) {
+                translatePillButton(tab: activeTab)
+                pluginMenuButton(tab: activeTab)
+
+                if itemResolvedURL != nil {
+                    modeToggleButton(tab: activeTab)
+                }
+
+                moreOptionsMenu(tab: activeTab)
+            }
+        }
+        .task(id: itemUniqueKey) {
+            await prepareReader()
+        }
+        .onDisappear {
+            session?.end()
+            session = nil
+        }
+    }
+
+    private func readerWithGestureObservers<Content: View>(_ content: Content, activeTab: BrowserTabAdapter?) -> some View {
+        content
+            .onChange(of: activeTab?.isLoading ?? true) { _, isLoading in
+                guard !isLoading else { return }
+                maybeRunAutoTranslate(tab: activeTab)
+            }
+            .onChange(of: mode) { _, _ in
+                syncWebViewBackForwardGestures(for: activeTab)
+            }
+            .onChange(of: activeTab?.canGoBack ?? false) { _, _ in
+                syncWebViewBackForwardGestures(for: activeTab)
+            }
+            .onChange(of: activeTab?.id) { _, _ in
+                syncWebViewBackForwardGestures(for: activeTab)
+            }
+    }
+
+    private func readerWithStyleObservers<Content: View>(_ content: Content) -> some View {
+        content
+            .onChange(of: settings.readerFontScale) { _, newScale in
+                applyLiveStyleJS("document.documentElement.style.setProperty('--reader-scale', '\(String(format: "%.2f", newScale))');")
+            }
+            .onChange(of: settings.readerTheme) { _, newTheme in
+                applyLiveStyleJS("document.documentElement.dataset.theme = '\(newTheme.rawValue)';")
+            }
+            .onChange(of: settings.headlineDesign) { _, newDesign in
+                applyLiveStyleJS("document.documentElement.dataset.font = '\(newDesign.rawValue)';")
+            }
+            .onChange(of: settings.accentStyle) { _, newAccent in
+                applyLiveStyleJS("document.documentElement.style.setProperty('--accent', '\(NativeReaderHTMLBuilder.cssHex(newAccent))');")
+            }
+    }
+
+    private func readerSurface(activeTab: BrowserTabAdapter?, currentSelection: String) -> some View {
         ZStack(alignment: .top) {
             readerBackgroundColor
                 .ignoresSafeArea()
@@ -163,63 +250,6 @@ struct NativeArticleReaderView: View {
             }
         }
         .animation(.snappy(duration: 0.2), value: currentSelection.isEmpty)
-        .navigationTitle("")
-        .chromaInlineTitle()
-        #if os(iOS)
-        .toolbar(isEmbedded ? .automatic : .hidden, for: .tabBar)
-        #endif
-        .toolbar {
-            ToolbarItemGroup(placement: .chromaTrailing) {
-                translatePillButton(tab: activeTab)
-                pluginMenuButton(tab: activeTab)
-
-                if itemResolvedURL != nil {
-                    modeToggleButton(tab: activeTab)
-                }
-
-                moreOptionsMenu(tab: activeTab)
-            }
-        }
-        .task(id: itemUniqueKey) {
-            await prepareReader()
-        }
-        .onDisappear {
-            session?.end()
-            session = nil
-        }
-        .onChange(of: activeTab?.isLoading ?? true) { _, isLoading in
-            guard !isLoading else { return }
-            maybeRunAutoTranslate(tab: activeTab)
-        }
-        .onChange(of: settings.readerFontScale) { _, newScale in
-            applyLiveStyleJS("document.documentElement.style.setProperty('--reader-scale', '\(String(format: "%.2f", newScale))');")
-        }
-        .onChange(of: settings.readerTheme) { _, newTheme in
-            applyLiveStyleJS("document.documentElement.dataset.theme = '\(newTheme.rawValue)';")
-        }
-        .onChange(of: settings.headlineDesign) { _, newDesign in
-            applyLiveStyleJS("document.documentElement.dataset.font = '\(newDesign.rawValue)';")
-        }
-        .onChange(of: settings.accentStyle) { _, newAccent in
-            applyLiveStyleJS("document.documentElement.style.setProperty('--accent', '\(NativeReaderHTMLBuilder.cssHex(newAccent))');")
-        }
-        .sheet(isPresented: $showSiteLogin) {
-            if let url = itemResolvedURL {
-                SiteLoginSheet(siteURL: url, siteTitle: itemSourceTitle) {
-                    Task { await fetchFullArticleAndReload(force: true) }
-                }
-            }
-        }
-        .sheet(item: $bookmarkDraft) { draft in
-            AddBookmarkSheet(draft: draft) { saved in
-                showStatus(saved.isSnippet ? "Snippet saved to Bookmarks" : "Page saved to Bookmarks")
-            }
-        }
-        .sheet(item: $editingBookmark) { item in
-            AddBookmarkSheet(existingBookmark: item) { _ in
-                showStatus("Bookmark updated")
-            }
-        }
     }
 
     private func savedSnippetBanner(bookmark: BookmarkItem, snippet: String) -> some View {
@@ -558,6 +588,7 @@ struct NativeArticleReaderView: View {
             newSession.start(initialURL: localURL)
         }
         configureWebViewAppearance(session?.activeTab?.webView)
+        syncWebViewBackForwardGestures(for: session?.activeTab)
 
         let plainCount = HTMLTextExtractor.plainText(from: activeBodyHTML, maxLength: 0).count
         if plainCount < 360, itemResolvedURL != nil {
@@ -634,6 +665,13 @@ struct NativeArticleReaderView: View {
         webView.backgroundColor = .clear
         webView.scrollView.backgroundColor = .clear
         #endif
+    }
+
+    private func syncWebViewBackForwardGestures(for tab: BrowserTabAdapter?) {
+        guard let webView = tab?.webView else { return }
+        // Let NavigationStack's interactive pop gesture win in Native Reader mode
+        // or when the web view has no in-page back history.
+        webView.allowsBackForwardNavigationGestures = (mode == .webPage && (tab?.canGoBack ?? false))
     }
 
     private func switchDisplayMode(tab: BrowserTabAdapter?) {

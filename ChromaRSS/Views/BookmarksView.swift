@@ -13,6 +13,7 @@ struct BookmarksView: View {
 
     var selectedBookmark: Binding<BookmarkItem?>? = nil
     var onOpenDrawer: (() -> Void)? = nil
+    var onDetailPresentationChanged: ((Bool) -> Void)? = nil
 
     @Environment(\.modelContext) private var modelContext
     @Environment(\.chromaTheme) private var theme
@@ -163,6 +164,12 @@ struct BookmarksView: View {
         }
         .navigationDestination(item: $pushedBookmark) { item in
             NativeArticleReaderView(bookmark: item)
+        }
+        .onChange(of: pushedBookmark != nil) { _, isPresented in
+            onDetailPresentationChanged?(isPresented)
+        }
+        .onDisappear {
+            onDetailPresentationChanged?(false)
         }
         .onAppear {
             applyLaunchHooksIfNeeded()

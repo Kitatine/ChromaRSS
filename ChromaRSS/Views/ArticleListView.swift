@@ -23,6 +23,7 @@ struct ArticleListView: View {
     var enableGroupSwitcher: Bool = false
     var onOpenDrawer: (() -> Void)? = nil
     var onFeedDeleted: ((String) -> Void)? = nil
+    var onDetailPresentationChanged: ((Bool) -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
@@ -51,7 +52,8 @@ struct ArticleListView: View {
         showEmptyStarterButton: Bool = false,
         enableGroupSwitcher: Bool = false,
         onOpenDrawer: (() -> Void)? = nil,
-        onFeedDeleted: ((String) -> Void)? = nil
+        onFeedDeleted: ((String) -> Void)? = nil,
+        onDetailPresentationChanged: ((Bool) -> Void)? = nil
     ) {
         self.scope = scope
         self.title = title
@@ -60,6 +62,7 @@ struct ArticleListView: View {
         self.enableGroupSwitcher = enableGroupSwitcher
         self.onOpenDrawer = onOpenDrawer
         self.onFeedDeleted = onFeedDeleted
+        self.onDetailPresentationChanged = onDetailPresentationChanged
         let sort = [SortDescriptor(\Article.sortDate, order: .reverse)]
         switch scope {
         case .all, .today, .folder, .unread:
@@ -329,6 +332,12 @@ struct ArticleListView: View {
         .sheet(item: $bookmarkDraft) { AddBookmarkSheet(draft: $0) }
         .chromaBrowserPresentation(item: $browserTarget) { ExtensionBrowserView(target: $0) }
         .navigationDestination(item: $readerArticle) { NativeArticleReaderView(article: $0) }
+        .onChange(of: readerArticle != nil) { _, isPresented in
+            onDetailPresentationChanged?(isPresented)
+        }
+        .onDisappear {
+            onDetailPresentationChanged?(false)
+        }
         .onAppear {
             guard !hasAppliedLaunchGroup else { return }
             hasAppliedLaunchGroup = true
