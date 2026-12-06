@@ -83,9 +83,17 @@ final class FeedSyncService {
     // MARK: Refresh
 
     nonisolated static func fetch(_ urlString: String) async throws -> ParsedFeed {
-        try await FeedDiscovery.fetchFeed(
+        let instanceURL = AppSettings.currentRSSHubInstanceURL()
+        let resolvedURL = RSSHubResolver.resolveFetchURL(for: urlString, instanceBaseURL: instanceURL)
+        var extraHeaders: [String: String] = [:]
+        if let resolvedURL,
+           let cookieHeader = await SiteAuthSessionManager.shared.cookieHeader(for: resolvedURL) {
+            extraHeaders["Cookie"] = cookieHeader
+        }
+        return try await FeedDiscovery.fetchFeed(
             feedURLString: urlString,
-            rssHubInstanceURL: AppSettings.currentRSSHubInstanceURL()
+            rssHubInstanceURL: instanceURL,
+            extraHeaders: extraHeaders
         )
     }
 
