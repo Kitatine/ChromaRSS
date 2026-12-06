@@ -16,6 +16,7 @@ struct ExtensionBrowserView: View {
     @State private var showTabs = false
     @State private var showSummary = false
     @State private var showReaderMode = false
+    @State private var bookmarkDraft: BookmarkDraft?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -45,6 +46,7 @@ struct ExtensionBrowserView: View {
         .onChange(of: session?.shouldDismiss ?? false) { _, newValue in
             if newValue && !isEmbedded { dismiss() }
         }
+        .sheet(item: $bookmarkDraft) { AddBookmarkSheet(draft: $0) }
     }
 
     @ViewBuilder
@@ -316,16 +318,53 @@ struct ExtensionBrowserView: View {
             .background(ChromaPalette.unreadIndigo.opacity(0.08), in: Capsule())
             .overlay(Capsule().strokeBorder(ChromaPalette.unreadIndigo.opacity(0.24), lineWidth: 1))
 
-            if let article = target.article {
-                Button(article.isStarred ? "Remove Bookmark" : "Bookmark Article",
-                       systemImage: article.isStarred ? "bookmark.fill" : "bookmark") {
-                    article.isStarred.toggle()
+            Menu {
+                Button {
+                    let currentURL = tab?.url ?? target.url
+                    let currentTitle = tab?.title.nilIfEmpty ?? target.title
+                    bookmarkDraft = BookmarkDraft(
+                        url: currentURL.absoluteString,
+                        title: currentTitle,
+                        sourceName: target.article?.feed?.title ?? currentURL.host,
+                        imageURL: target.article?.imageURL,
+                        cachedContentHTML: target.article?.contentHTML ?? target.article?.summary,
+                        isSnippetMode: false,
+                        linkedArticle: target.article
+                    )
+                } label: {
+                    Label("Bookmark Page with Tags…", systemImage: "bookmark.badge.plus")
                 }
-                .labelStyle(.iconOnly)
-                .font(.body)
-                .foregroundStyle(article.isStarred ? ChromaPalette.starAmber : .primary)
-                .buttonStyle(.plain)
+                Button {
+                    Task {
+                        var selected = session.selectedText
+                        if let webView = tab?.webView,
+                           let raw = try? await webView.evaluateJavaScript("window.getSelection()?.toString()?.trim() || ''") as? String {
+                            let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !cleaned.isEmpty { selected = cleaned }
+                        }
+                        let currentURL = tab?.url ?? target.url
+                        let currentTitle = tab?.title.nilIfEmpty ?? target.title
+                        bookmarkDraft = BookmarkDraft(
+                            url: currentURL.absoluteString,
+                            title: currentTitle,
+                            sourceName: target.article?.feed?.title ?? currentURL.host,
+                            snippetText: selected,
+                            imageURL: target.article?.imageURL,
+                            cachedContentHTML: target.article?.contentHTML ?? target.article?.summary,
+                            isSnippetMode: true,
+                            linkedArticle: target.article
+                        )
+                    }
+                } label: {
+                    Label("Save Selected Snippet…", systemImage: "text.quote")
+                }
+            } label: {
+                Image(systemName: "bookmark.badge.plus")
+                    .font(.body)
+                    .foregroundStyle(target.article?.isStarred == true ? ChromaPalette.starAmber : .primary)
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Bookmark Page or Snippet")
 
             Menu {
                 if let url = tab?.url ?? Optional(target.url) {

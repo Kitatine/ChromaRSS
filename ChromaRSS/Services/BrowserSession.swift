@@ -112,6 +112,7 @@ final class BrowserTabAdapter: NSObject, WKWebExtensionTab, WKNavigationDelegate
 
     func load(_ url: URL) {
         loadError = nil
+        session?.selectedText = ""
         let wantsExtension = url.scheme == "webkit-extension"
         if wantsExtension != isExtensionPage, let session {
             // Extension pages need the extension's own web view configuration (and vice versa).
@@ -239,6 +240,19 @@ final class BrowserTabAdapter: NSObject, WKWebExtensionTab, WKNavigationDelegate
 }
 
 @MainActor
+private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    private let onMessage: @MainActor (WKScriptMessage) -> Void
+
+    init(onMessage: @escaping @MainActor (WKScriptMessage) -> Void) {
+        self.onMessage = onMessage
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        onMessage(message)
+    }
+}
+
+@MainActor
 @Observable
 final class BrowserSession {
     @ObservationIgnored let manager: ExtensionManager
@@ -246,8 +260,28 @@ final class BrowserSession {
 
     private(set) var tabs: [BrowserTabAdapter] = []
     private(set) var activeTabID: UUID?
+    var selectedText: String = ""
     var shouldDismiss = false
     @ObservationIgnored private var isEnded = false
+
+    private static let selectionObserverScriptSource = """
+    (function() {
+      if (window.__chromaSelectionHooked) return;
+      window.__chromaSelectionHooked = true;
+      var timer = null;
+      function emitSelection() {
+        var text = (window.getSelection() ? window.getSelection().toString() : '').trim();
+        if (text.length > 1600) { text = text.slice(0, 1600); }
+        try {
+          window.webkit.messageHandlers.chromaSelection.postMessage(text);
+        } catch (e) {}
+      }
+      document.addEventListener('selectionchange', function() {
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(emitSelection, 140);
+      });
+    })();
+    """
 
     var activeTab: BrowserTabAdapter? { tabs.first { $0.id == activeTabID } }
 
@@ -331,6 +365,22 @@ final class BrowserSession {
         let cfg = WKWebViewConfiguration()
         cfg.webExtensionController = manager.controller
         cfg.websiteDataStore = .default()
+        let contentController = cfg.userContentController
+        contentController.addUserScript(
+            WKUserScript(
+                source: Self.selectionObserverScriptSource,
+                injectionTime: .atDocumentEnd,
+                forMainFrameOnly: true
+            )
+        )
+        contentController.add(
+            WeakScriptMessageHandler { [weak self] message in
+                if let text = message.body as? String {
+                    self?.selectedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            },
+            name: "chromaSelection"
+        )
         #if os(iOS)
         cfg.allowsInlineMediaPlayback = true
         cfg.applicationNameForUserAgent = "Version/18.4 Mobile/15E148 Safari/604.1"

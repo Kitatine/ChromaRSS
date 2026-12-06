@@ -485,7 +485,7 @@ final class ProfileManager {
                 let url = storeURL(for: profile.id, in: profilesDirectory)
                 config = ModelConfiguration(url: url)
             }
-            return try ModelContainer(for: Feed.self, Article.self, configurations: config)
+            return try ModelContainer(for: Feed.self, Article.self, BookmarkItem.self, configurations: config)
         } catch {
             fatalError("Failed to create SwiftData container for profile \(profile.id): \(error)")
         }
