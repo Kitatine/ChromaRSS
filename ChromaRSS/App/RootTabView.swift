@@ -102,7 +102,6 @@ struct RootTabView: View {
             Tab("Plugins", systemImage: "puzzlepiece.extension.fill", value: "plugins") {
                 ExtensionManagerView()
             }
-            .badge(manager.enabledRecords.count)
             Tab("Settings", systemImage: "gearshape.fill", value: "settings") {
                 SettingsView()
             }
