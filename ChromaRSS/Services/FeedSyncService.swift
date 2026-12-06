@@ -32,7 +32,7 @@ struct RSSHubRoutePreset: Identifiable, Sendable {
         .init(title: "Hacker News Best", subtitle: "Top voted stories", route: "rsshub://hackernews/best", folder: "Tech"),
         .init(title: "少数派 Matrix", subtitle: "精选社区文章", route: "rsshub://sspai/matrix", folder: "Tech"),
         .init(title: "36Kr 快讯", subtitle: "科技创投实时快讯", route: "rsshub://36kr/newsflashes", folder: "News"),
-        .init(title: "知乎热榜", subtitle: "实时热门话题", route: "rsshub://zhihu/hotlist", folder: "News")
+        .init(title: "V2EX 热门主题", subtitle: "今日热门技术讨论", route: "rsshub://v2ex/topics/hot", folder: "Tech")
     ]
 }
 
