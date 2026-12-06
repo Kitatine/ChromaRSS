@@ -493,7 +493,7 @@ struct FeedsListView: View {
                 }
             }
             Button {
-                manageGroupTarget = .createNew
+                manageGroupTarget = .createNewForFeed(feed.feedURL)
             } label: {
                 Label("New Group…", systemImage: "folder.badge.plus")
             }
