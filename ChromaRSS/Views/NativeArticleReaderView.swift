@@ -146,8 +146,12 @@ struct NativeArticleReaderView: View {
     private func readerWithGestureObservers<Content: View>(_ content: Content, activeTab: BrowserTabAdapter?) -> some View {
         content
             .onChange(of: activeTab?.isLoading ?? true) { _, isLoading in
+                syncWebViewBackForwardGestures(for: activeTab)
                 guard !isLoading else { return }
                 maybeRunAutoTranslate(tab: activeTab)
+            }
+            .onChange(of: activeTab?.isExtensionPage ?? false) { _, _ in
+                syncWebViewBackForwardGestures(for: activeTab)
             }
             .onChange(of: mode) { _, _ in
                 syncWebViewBackForwardGestures(for: activeTab)
