@@ -333,6 +333,9 @@ struct ArticleListView: View {
             if enableGroupSwitcher, let launchGroup = AppSettings.launchValue("--sim-group") {
                 selectedGroup = launchGroup
             }
+            if CommandLine.arguments.contains("--sim-open-add-feed") {
+                showAddFeed = true
+            }
             if let readerQuery = AppSettings.launchValue("--sim-open-reader"),
                let match = articles.first(where: {
                    $0.title.localizedCaseInsensitiveContains(readerQuery)

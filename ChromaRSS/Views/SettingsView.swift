@@ -20,7 +20,8 @@ struct SettingsView: View {
     var body: some View {
         @Bindable var settings = settings
         NavigationStack {
-            Form {
+            ScrollViewReader { proxy in
+                Form {
                 Section {
                     HStack(spacing: ChromaSpacing.s) {
                         ProfileAvatarView(profile: profileManager.activeProfile, size: 36)
@@ -141,6 +142,7 @@ struct SettingsView: View {
                 } footer: {
                     Text("Feeds using rsshub:// routes dynamically resolve through this server. Point it to a public mirror or your own self-hosted Docker instance.")
                 }
+                .id("rsshubSection")
                 Section {
                     Button("Clear Website Cache") {
                         Task {
@@ -150,9 +152,18 @@ struct SettingsView: View {
                         }
                     }
                 }
+                }
+                .formStyle(.grouped)
+                .scrollContentBackground(.hidden)
+                .onAppear {
+                    if CommandLine.arguments.contains("--sim-scroll-rsshub") {
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(150))
+                            proxy.scrollTo("rsshubSection", anchor: .center)
+                        }
+                    }
+                }
             }
-            .formStyle(.grouped)
-            .scrollContentBackground(.hidden)
             .chromaCanvasBackground()
             .navigationTitle("Settings")
             .fileImporter(isPresented: $importing, allowedContentTypes: [.xml, .plainText, .data]) { result in

@@ -38,8 +38,8 @@ struct AddFeedSheet: View {
                 VStack(alignment: .leading, spacing: ChromaSpacing.l) {
                     subscribeCard
                     feedbackBanners
-                    starterFeedsCard
                     rssHubQuickRoutesCard
+                    starterFeedsCard
                 }
                 .padding(ChromaSpacing.m)
             }
@@ -53,7 +53,12 @@ struct AddFeedSheet: View {
             }
             .onAppear {
                 preferExtension = settings.defaultOpenInExtensionBrowser
-                isURLFocused = true
+                if let prefill = AppSettings.launchValue("--sim-add-feed-url") {
+                    urlText = prefill
+                    isURLFocused = false
+                } else {
+                    isURLFocused = true
+                }
             }
         }
         #if os(macOS)
