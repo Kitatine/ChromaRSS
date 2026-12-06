@@ -94,6 +94,24 @@ add(PKG_BUILD, "ChromaRSSCore in Frameworks", f"{{isa = PBXBuildFile; productRef
 # bundled extensions group
 add(EXT_PARENT_GROUP, "BundledExtensions", f'{{isa = PBXGroup; children = ({EXT_REF}); path = BundledExtensions; sourceTree = "<group>"; }}')
 
+# resources group (e.g. defuddle.min.js)
+RES_GROUP = uid("resourcesGroup")
+res_refs = []
+res_builds = []
+res_dir = os.path.join(ROOT, APP_DIR, "Resources")
+if os.path.isdir(res_dir):
+    for fname in sorted(os.listdir(res_dir)):
+        if fname.startswith("."):
+            continue
+        r_ref, r_bf = uid("resref:" + fname), uid("resbuild:" + fname)
+        ftype = "sourcecode.javascript" if fname.endswith(".js") else "file"
+        add(r_ref, fname, f'{{isa = PBXFileReference; lastKnownFileType = {ftype}; path = "{fname}"; sourceTree = "<group>"; }}')
+        add(r_bf, f"{fname} in Resources", f"{{isa = PBXBuildFile; fileRef = {r_ref}; }}")
+        res_refs.append(r_ref)
+        res_builds.append(r_bf)
+if res_refs:
+    add(RES_GROUP, "Resources", f'{{isa = PBXGroup; children = ({", ".join(res_refs)}); path = Resources; sourceTree = "<group>"; }}')
+
 # groups for source dirs
 for rel, gid in group_ids.items():
     if rel == "":
@@ -103,6 +121,8 @@ for rel, gid in group_ids.items():
     add(gid, os.path.basename(rel), f'{{isa = PBXGroup; children = ({kid_list}); path = "{os.path.basename(rel)}"; sourceTree = "<group>"; }}')
 
 top_kids = [i for i, _ in sorted(group_children.get("", []), key=lambda x: x[1])]
+if res_refs:
+    top_kids.append(RES_GROUP)
 top_kids += [EXT_PARENT_GROUP, ASSETS_REF, PLIST_REF, PRIVACY_REF]
 add(APP_GROUP, "ChromaRSS", f'{{isa = PBXGroup; children = ({", ".join(top_kids)}); path = ChromaRSS; sourceTree = "<group>"; }}')
 add(PRODUCTS_GROUP, "Products", f'{{isa = PBXGroup; children = ({PRODUCT_REF}); name = Products; sourceTree = "<group>"; }}')
@@ -111,7 +131,8 @@ add(MAIN_GROUP, "mainGroup", f'{{isa = PBXGroup; children = ({APP_GROUP}, {PRODU
 # build phases
 add(SOURCES_PHASE, "Sources", f'{{isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = ({", ".join(b for b, _ in build_files)}); runOnlyForDeploymentPostprocessing = 0; }}')
 add(FRAMEWORKS_PHASE, "Frameworks", f"{{isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = ({PKG_BUILD}); runOnlyForDeploymentPostprocessing = 0; }}")
-add(RESOURCES_PHASE, "Resources", f"{{isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = ({ASSETS_BUILD}, {EXT_BUILD}, {PRIVACY_BUILD}); runOnlyForDeploymentPostprocessing = 0; }}")
+resource_build_ids = [ASSETS_BUILD, EXT_BUILD, PRIVACY_BUILD] + res_builds
+add(RESOURCES_PHASE, "Resources", f'{{isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = ({", ".join(resource_build_ids)}); runOnlyForDeploymentPostprocessing = 0; }}')
 
 # package
 add(LOCAL_PKG, 'XCLocalSwiftPackageReference "Packages/ChromaRSSCore"', "{isa = XCLocalSwiftPackageReference; relativePath = Packages/ChromaRSSCore; }")

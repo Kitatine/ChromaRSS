@@ -126,12 +126,16 @@ enum NativeReaderHTMLBuilder {
         theme: ReaderTheme,
         headlineDesign: HeadlineDesign,
         accent: AccentStyle,
-        fontScale: Double
+        fontScale: Double,
+        titleOverride: String? = nil,
+        authorOverride: String? = nil,
+        baseURLOverride: URL? = nil
     ) -> String {
-        let escapedTitle = escapeHTML(article.title)
+        let displayTitle = titleOverride?.nilIfEmpty ?? article.title
+        let escapedTitle = escapeHTML(displayTitle)
         let feedTitle = escapeHTML(article.feed?.title ?? "Article")
         let folderName = article.feed?.folderName?.nilIfEmpty.map(escapeHTML)
-        let author = article.author?.nilIfEmpty.map(escapeHTML)
+        let author = (authorOverride?.nilIfEmpty ?? article.author?.nilIfEmpty).map(escapeHTML)
 
         let formattedDate: String? = article.publishedAt.map {
             let df = DateFormatter()
@@ -142,14 +146,15 @@ enum NativeReaderHTMLBuilder {
 
         let sanitizedBody = prepareBodyHTML(bodyHTML, fallbackSummary: article.summary)
         let baseTag: String
-        if let resolved = article.resolvedURL {
+        if let resolved = baseURLOverride ?? article.resolvedURL {
             baseTag = #"<base href="\#(escapeHTML(resolved.absoluteString))">"#
         } else {
             baseTag = ""
         }
 
         let heroImageHTML: String
-        if let imageURL = article.imageURL?.nilIfEmpty,
+        if titleOverride == nil,
+           let imageURL = article.imageURL?.nilIfEmpty,
            !sanitizedBody.contains(imageURL),
            !sanitizedBody.prefix(700).localizedCaseInsensitiveContains("<img") {
             heroImageHTML = #"<figure class="chroma-hero"><img src="\#(escapeHTML(imageURL))" alt=""></figure>"#
@@ -159,10 +164,10 @@ enum NativeReaderHTMLBuilder {
 
         var metaBits: [String] = []
         if let author { metaBits.append(author) }
-        if let formattedDate { metaBits.append(escapeHTML(formattedDate)) }
+        if titleOverride == nil, let formattedDate { metaBits.append(escapeHTML(formattedDate)) }
         let metaLine = metaBits.joined(separator: " · ")
 
-        let langAttr = inferHTMLLang(title: article.title, body: bodyHTML)
+        let langAttr = inferHTMLLang(title: displayTitle, body: bodyHTML)
 
         return """
         <!DOCTYPE html>
@@ -342,6 +347,63 @@ enum NativeReaderHTMLBuilder {
             article.chroma-body li {
               margin-bottom: 0.4em;
             }
+            article.chroma-body p code, article.chroma-body li code {
+              background: var(--surface);
+              padding: 2px 5px;
+              border-radius: 6px;
+            }
+            article.chroma-body hr {
+              border: 0;
+              border-top: 1px solid var(--border);
+              margin: 1.5em 0;
+            }
+            article.chroma-body table {
+              width: 100%;
+              border-collapse: collapse;
+              margin: 1.2em 0;
+              font-size: calc(14.5px * var(--reader-scale));
+              display: block;
+              overflow-x: auto;
+            }
+            article.chroma-body th, article.chroma-body td {
+              border: 1px solid var(--border);
+              padding: 8px 10px;
+              text-align: left;
+            }
+            article.chroma-body th {
+              background: var(--surface);
+              font-weight: 600;
+            }
+            article.chroma-body mark {
+              background: color-mix(in srgb, var(--accent) 20%, transparent);
+              color: var(--fg);
+              padding: 0 3px;
+              border-radius: 4px;
+            }
+            article.chroma-body kbd {
+              background: var(--surface);
+              border: 1px solid var(--border);
+              border-radius: 5px;
+              padding: 1px 5px;
+              font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+              font-size: 0.85em;
+            }
+            article.chroma-body details {
+              background: var(--surface);
+              border: 1px solid var(--border);
+              border-radius: 10px;
+              padding: 10px 14px;
+              margin: 1em 0;
+            }
+            article.chroma-body summary {
+              font-weight: 600;
+              cursor: pointer;
+            }
+            article.chroma-body video {
+              max-width: 100%;
+              height: auto;
+              border-radius: 12px;
+            }
           </style>
         </head>
         <body>
@@ -441,6 +503,10 @@ enum ArticleContentFetcher {
     private static let blockRegex = try? NSRegularExpression(pattern: "(?is)<(p|h2|h3|h4|blockquote|pre|figure)\\b[^>]*>.*?</\\1>")
 
     nonisolated static func fetchReadableHTML(from url: URL) async -> String? {
+        await fetchExtractedArticle(from: url)?.contentHTML
+    }
+
+    static func fetchExtractedArticle(from url: URL) async -> ExtractedWebArticle? {
         var req = URLRequest(url: url)
         req.timeoutInterval = 12
         req.assumesHTTP3Capable = false
@@ -452,9 +518,28 @@ enum ArticleContentFetcher {
         if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             return nil
         }
-        let html = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
+        let html = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? String(decoding: data, as: UTF8.self)
         guard !html.isEmpty else { return nil }
 
+        let finalURL = resp.url ?? url
+        if let extracted = await DefuddleExtractor.shared.extract(rawHTML: html, pageURL: finalURL) {
+            return extracted
+        }
+
+        guard let fallbackHTML = extractFallbackHTML(from: html) else { return nil }
+        let words = HTMLTextExtractor.plainText(from: fallbackHTML, maxLength: 0).split(whereSeparator: \.isWhitespace).count
+        return ExtractedWebArticle(
+            title: nil,
+            author: nil,
+            published: nil,
+            contentHTML: fallbackHTML,
+            wordCount: words,
+            domain: finalURL.host,
+            engine: "fallback"
+        )
+    }
+
+    nonisolated private static func extractFallbackHTML(from html: String) -> String? {
         let stripped = stripNoise(html)
         if let articleInner = firstCapture(in: stripped, regex: articleRegex),
            HTMLTextExtractor.plainText(from: articleInner, maxLength: 0).count >= 260 {

@@ -351,31 +351,67 @@ struct NativeArticleReaderView: View {
         isFetchingFullText = true
         defer { isFetchingFullText = false }
 
-        if let fetchedHTML = await ArticleContentFetcher.fetchReadableHTML(from: url) {
+        if let extracted = await ArticleContentFetcher.fetchExtractedArticle(from: url) {
             let currentPlain = HTMLTextExtractor.plainText(from: activeBodyHTML, maxLength: 0).count
-            let fetchedPlain = HTMLTextExtractor.plainText(from: fetchedHTML, maxLength: 0).count
+            let fetchedPlain = HTMLTextExtractor.plainText(from: extracted.contentHTML, maxLength: 0).count
             guard force || fetchedPlain > currentPlain + 140 else { return }
 
-            activeBodyHTML = fetchedHTML
+            activeBodyHTML = extracted.contentHTML
             let updatedHTML = NativeReaderHTMLBuilder.buildHTML(
                 article: article,
-                bodyHTML: fetchedHTML,
+                bodyHTML: extracted.contentHTML,
                 theme: settings.readerTheme,
                 headlineDesign: settings.headlineDesign,
                 accent: settings.accentStyle,
                 fontScale: settings.readerFontScale
             )
-            if let existingSlug = readerURL?.lastPathComponent,
-               let republishedURL = try? await LocalReaderServer.shared.publish(html: updatedHTML, slug: existingSlug) {
-                readerURL = republishedURL
-                if mode == .nativeReader {
-                    hasTriggeredAutoTranslate = false
-                    isTranslationActive = false
-                    session?.activeTab?.load(republishedURL)
-                    showStatus("Loaded full article")
-                }
+            if let existingSlug = readerURL?.lastPathComponent, mode == .nativeReader {
+                let banner = extracted.engine == "defuddle" ? "Full article · Defuddle" : "Loaded full article"
+                await publishAndShowHTML(updatedHTML, slug: existingSlug, tab: session?.activeTab, banner: banner)
             }
         }
+    }
+
+    private func openWebpageInReader(url: URL, tab: BrowserTabAdapter?) async {
+        guard !isFetchingFullText else { return }
+        isFetchingFullText = true
+        defer { isFetchingFullText = false }
+
+        guard let extracted = await ArticleContentFetcher.fetchExtractedArticle(from: url) else {
+            if let localURL = readerURL {
+                mode = .nativeReader
+                tab?.load(localURL)
+            }
+            showStatus("Could not extract article text")
+            return
+        }
+
+        let html = NativeReaderHTMLBuilder.buildHTML(
+            article: article,
+            bodyHTML: extracted.contentHTML,
+            theme: settings.readerTheme,
+            headlineDesign: settings.headlineDesign,
+            accent: settings.accentStyle,
+            fontScale: settings.readerFontScale,
+            titleOverride: extracted.title ?? url.host,
+            authorOverride: extracted.author,
+            baseURLOverride: url
+        )
+        let slug = "web-\(UInt(bitPattern: url.absoluteString.hashValue))"
+        let banner = extracted.engine == "defuddle" ? "Webpage converted · Defuddle" : "Webpage converted to Reader"
+        await publishAndShowHTML(html, slug: slug, tab: tab, banner: banner)
+    }
+
+    private func publishAndShowHTML(_ html: String, slug: String, tab: BrowserTabAdapter?, banner: String) async {
+        guard let republishedURL = try? await LocalReaderServer.shared.publish(html: html, slug: slug) else {
+            return
+        }
+        readerURL = republishedURL
+        mode = .nativeReader
+        hasTriggeredAutoTranslate = false
+        isTranslationActive = false
+        tab?.load(republishedURL)
+        showStatus(banner)
     }
 
     private func configureWebViewAppearance(_ webView: WKWebView?) {
@@ -393,10 +429,24 @@ struct NativeArticleReaderView: View {
             mode = .webPage
             tab?.load(webURL)
         } else {
-            guard let localURL = readerURL else { return }
-            mode = .nativeReader
-            tab?.load(localURL)
+            if let currentURL = tab?.url,
+               currentURL.host != "127.0.0.1",
+               isDifferentArticlePage(currentURL, from: article.resolvedURL) {
+                Task { await openWebpageInReader(url: currentURL, tab: tab) }
+            } else if let localURL = readerURL {
+                mode = .nativeReader
+                tab?.load(localURL)
+            }
         }
+    }
+
+    private func isDifferentArticlePage(_ current: URL, from original: URL?) -> Bool {
+        guard let original else { return true }
+        let normHostA = current.host?.lowercased().replacingOccurrences(of: "www.", with: "")
+        let normHostB = original.host?.lowercased().replacingOccurrences(of: "www.", with: "")
+        let pathA = current.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let pathB = original.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return normHostA != normHostB || pathA != pathB
     }
 
     private func triggerPrimaryTranslate(record: InstalledExtensionRecord, tab: BrowserTabAdapter?) {
