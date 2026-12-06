@@ -12,24 +12,35 @@ On iOS, standalone Google Chrome does not support desktop Chrome extensions, and
 
 ## Features
 
+- **Multi-Profile Workspaces & Custom Avatars**
+  - Create **blank Profiles** (0 feeds, 0 folders — no forced starter feeds) or switch between completely isolated reading workspaces
+  - Backed by separate per-profile SwiftData SQLite stores so feeds, folders, read states, and the same RSS URL stay 100% isolated across Profiles
+  - Customize each Profile with a **custom photo from Photos or Files** (auto-cropped square avatar), SF Symbol icon, and Accent color
+  - Installed **Chrome extensions stay shared across all Profiles**, keeping your Immersive Translate setup and login intact everywhere
+- **Feed Groups / Folders & Direct Management**
+  - Filter both Stream and Library views by individual **Group / Folder** (`Tech`, `Foreign Language`, or custom groups) without mixing feeds
+  - Create/edit groups (`ManageGroupSheet`), move feeds across groups, and unsubscribe/delete feeds directly from `⋯` menus, Edit mode, or swipe actions
+- **Glass UI & Reading Style Studio**
+  - Switch live between **Liquid Glass**, **Frosted Glass**, and **Classic Solid** card materials with 5 Accent Tints (`Indigo`, `Ocean`, `Emerald`, `Coral`, `Plum`), Light/Sepia/Dark/System themes, and Magazine / Cards / Compact layouts
 - **Local RSS, Atom, & JSON Feed Engine (`ChromaRSSCore`)**
   - Parses RSS 2.0, RSS 1.0 (RDF), Atom 1.0, and JSON Feed 1.1
   - Automatic feed discovery from website URLs (`<link rel="alternate">` + common feed endpoints)
-  - OPML 2.0 import & export with folder organization
+  - OPML 2.0 import & export per Profile
   - Starter feed presets (including Japanese & French feeds for testing translation plugins)
 - **In-App Chrome-Extension Browser (`WKWebExtensionController`)**
-  - Install Chrome extensions directly from a **Chrome Web Store URL / Extension ID**, a **direct `.crx`/`.zip` URL**, or **Files (`.zip` / `.crx`)**
-  - Pure-Swift **CRX2/CRX3 unwrapper** + **Deflate/Stored ZIP extractor** with Zip-Slip path traversal protection and automatic `background.persistent` iOS compatibility patching
+  - **One-Tap Install Immersive Translate** from Chrome Web Store with automatic **GitHub Releases `.zip` fallback**, HTTP/3 QUIC retry hardening, and MV3 `background.service_worker` → iOS Event Page normalization
+  - Install any Chrome extension from a **Chrome Web Store URL / Extension ID**, a **direct `.crx`/`.zip` URL**, or **Files (`.zip` / `.crx`)**
+  - Pure-Swift **CRX2/CRX3 unwrapper** + **Deflate/Stored ZIP extractor** with Zip-Slip path traversal protection
   - Persistent `chrome.storage` across launches via stable `WKWebExtensionContext.uniqueIdentifier`
-  - Multi-tab support, extension toolbar icons & live badges, popup sheets/popovers, and extension options pages (`webkit-extension://`)
+  - Multi-tab support, compact bottom toolbar (`Popup` + `Translate` triggers), popup sheets, and extension options/login pages (`webkit-extension://`)
 - **Built-in Starter Extension (`Bilingual Reader Helper`)**
   - Ships bundled inside `ChromaRSS.app` as a ready-to-test MV3 extension with a floating `文A` button, paragraph bilingual callouts, popup UI, and `chrome.storage.local` persistence
 
 ## Installing Immersive Translate
 
-1. Open the **Extensions** tab in ChromaRSS and tap **Install Immersive Translate** (or `+`).
-2. Choose **Fetch from Chrome Web Store** (preconfigured with Immersive Translate's ID `bpoadfkcbjbfhfodiogcnhhhpibjhbnh`), **or** tap **Download the `.zip` from GitHub Releases** and import the downloaded `immersive-translate-chrome-*.zip` via **Import `.zip` / `.crx` from Files…**.
-3. Open any foreign-language article in **Feeds** — it launches directly inside the extension browser with Immersive Translate ready in the bottom toolbar.
+1. Open the **Plugins** tab in ChromaRSS and tap **One-Tap Install Immersive Translate** (or `+` to install any `.crx` / `.zip` Chrome extension).
+2. ChromaRSS automatically downloads, normalizes MV3 background scripts for iOS `WKWebExtension`, and grants website permissions so translation activates immediately (with automatic GitHub Releases fallback if Chrome Web Store is unreachable).
+3. Open any foreign-language article — it launches directly inside the extension browser with Immersive Translate's floating widget, native **Popup**, and **Translate** button ready in the bottom toolbar.
 
 ## Architecture
 
@@ -37,10 +48,11 @@ On iOS, standalone Google Chrome does not support desktop Chrome extensions, and
 ChromaRSS/
 ├── Packages/ChromaRSSCore/       # Pure-Swift package (RSS/Atom/JSON parser, OPML, discovery, CRX2/3 + ZIP unpacker)
 ├── ChromaRSS/
-│   ├── App/                      # App entry point, TabView, screenshot harness
+│   ├── App/                      # App entry point, RootTabView, screenshot harness
+│   ├── Design/                   # Liquid Glass, Frosted Glass, Classic Solid tokens & Canvas orbs
 │   ├── Models/                   # SwiftData Feed & Article models + AppSettings
-│   ├── Services/                 # FeedSyncService, ExtensionManager (WKWebExtensionControllerDelegate), BrowserSession
-│   ├── Views/                    # Feeds, Articles, Reader, Extension Browser, Extension Manager, Settings
+│   ├── Services/                 # ProfileManager, FeedSyncService, ExtensionManager (WKWebExtensionControllerDelegate), BrowserSession
+│   ├── Views/                    # Stream, Library Bento, Manage Profiles/Groups sheets, Extension Browser/Manager, Settings
 │   └── BundledExtensions/        # Built-in MV3 Bilingual Reader Helper extension
 └── scripts/generate_xcodeproj.py # Deterministic Xcode project generator
 ```
@@ -68,6 +80,10 @@ python3 scripts/generate_xcodeproj.py
 
 ## Screenshots
 
-| Library Bento | Magazine Stream | Extension Browser (`文A` Active) | Chrome Plugin Studio |
-| :---: | :---: | :---: | :---: |
-| ![Library](docs/screenshots/04-library-bento.png) | ![Feeds](docs/screenshots/01-feeds.png) | ![Extension Browser](docs/screenshots/02-extension-browser.png) | ![Extensions](docs/screenshots/03-extension-manager.png) |
+| Isolated Profile Stream & Groups | Live Immersive Translate (`v1.36.1`) | Chrome Plugin Studio |
+| :---: | :---: | :---: |
+| ![Stream](docs/screenshots/01-feeds.png) | ![Extension Browser](docs/screenshots/02-extension-browser.png) | ![Plugins](docs/screenshots/03-extension-manager.png) |
+
+| Library Bento & Feed Management | Multi-Profile & Custom Avatars | Glass Style Studio & Settings |
+| :---: | :---: | :---: |
+| ![Library](docs/screenshots/04-library-bento.png) | ![Profiles](docs/screenshots/06-profiles-avatars.png) | ![Settings](docs/screenshots/07-settings-glass.png) |
