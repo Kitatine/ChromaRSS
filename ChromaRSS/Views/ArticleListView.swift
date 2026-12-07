@@ -42,6 +42,7 @@ struct ArticleListView: View {
     @State private var selectedFeedURLInGroup: String?
     @State private var manageGroupTarget: ManageGroupTarget?
     @State private var bookmarkDraft: BookmarkDraft?
+    @State private var showReadingHeatmap = false
     @State private var hasAppliedLaunchGroup = false
 
     init(
@@ -212,7 +213,7 @@ struct ArticleListView: View {
                                         article: article,
                                         isSelected: selectedArticle?.wrappedValue?.uniqueKey == article.uniqueKey,
                                         onOpen: { open(article) },
-                                        onToggleRead: { article.isRead.toggle() },
+                                        onToggleRead: { toggleReadState(for: article) },
                                         onToggleStar: { article.isStarred.toggle() }
                                     )
                                 } else {
@@ -260,6 +261,7 @@ struct ArticleListView: View {
                 }
             }
             ToolbarItemGroup(placement: .chromaTrailing) {
+                heatmapToolbarButton
                 Button("Add Feed", systemImage: "plus") { showAddFeed = true }
                     .labelStyle(.iconOnly)
                 AppearanceMenuButton()
@@ -325,6 +327,7 @@ struct ArticleListView: View {
             }
         }
         .sheet(isPresented: $showAddFeed) { AddFeedSheet() }
+        .sheet(isPresented: $showReadingHeatmap) { ReadingHeatmapSheet() }
         .sheet(item: $manageGroupTarget) { ManageGroupSheet(target: $0) }
         .sheet(item: $bookmarkDraft) { AddBookmarkSheet(draft: $0) }
         .chromaBrowserPresentation(item: $browserTarget) { ExtensionBrowserView(target: $0) }
@@ -337,6 +340,9 @@ struct ArticleListView: View {
             }
             if CommandLine.arguments.contains("--sim-open-add-feed") {
                 showAddFeed = true
+            }
+            if CommandLine.arguments.contains("--sim-open-heatmap") {
+                showReadingHeatmap = true
             }
             if let readerQuery = AppSettings.launchValue("--sim-open-reader"),
                let match = articles.first(where: {
@@ -383,7 +389,7 @@ struct ArticleListView: View {
             HeroCardArticleView(
                 article: article,
                 isSelected: isSelected,
-                onToggleRead: { article.isRead.toggle() },
+                onToggleRead: { toggleReadState(for: article) },
                 onToggleStar: { article.isStarred.toggle() }
             )
         case .compact:
@@ -394,7 +400,7 @@ struct ArticleListView: View {
     @ViewBuilder
     private func articleActions(_ article: Article) -> some View {
         Button {
-            article.isRead.toggle()
+            toggleReadState(for: article)
         } label: {
             Label(article.isRead ? "Mark as Unread" : "Mark as Read",
                   systemImage: article.isRead ? "circle" : "checkmark.circle")
@@ -486,8 +492,45 @@ struct ArticleListView: View {
         }
     }
 
+    private var heatmapToolbarButton: some View {
+        let activity = ReadingActivityStore.shared.summary(weeks: 1)
+        let green = ReadingHeatmapPalette.vibrantGreen
+        return Button {
+            showReadingHeatmap = true
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: activity.checkedInToday ? "checkmark.square.fill" : "square.grid.2x2")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(activity.checkedInToday ? green : .secondary)
+                if activity.todayCount > 0 {
+                    Text("\(activity.todayCount)")
+                        .font(.caption2.bold())
+                        .foregroundStyle(green)
+                }
+            }
+            .padding(.horizontal, activity.todayCount > 0 ? 7 : 4)
+            .padding(.vertical, 3)
+            .background(
+                activity.todayCount > 0 ? green.opacity(0.14) : Color.clear,
+                in: Capsule()
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Reading Check-In Heatmap")
+    }
+
+    private func toggleReadState(for article: Article) {
+        article.isRead.toggle()
+        if article.isRead {
+            ReadingActivityStore.shared.recordRead(itemKey: article.uniqueKey, title: article.title)
+        } else {
+            ReadingActivityStore.shared.removeRead(itemKey: article.uniqueKey)
+        }
+    }
+
     private func open(_ article: Article) {
         article.isRead = true
+        ReadingActivityStore.shared.recordRead(itemKey: article.uniqueKey, title: article.title)
         if let selectedArticle {
             selectedArticle.wrappedValue = article
             return

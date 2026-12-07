@@ -619,6 +619,24 @@ struct NativeArticleReaderView: View {
         mode = .nativeReader
         activeBodyHTML = itemInitialHTML
 
+        let recordedNewCheckIn: Bool
+        if let article {
+            if !article.isRead {
+                article.isRead = true
+            }
+            recordedNewCheckIn = ReadingActivityStore.shared.recordRead(itemKey: article.uniqueKey, title: article.title)
+        } else if let bookmark {
+            recordedNewCheckIn = ReadingActivityStore.shared.recordRead(
+                itemKey: "bookmark-\(bookmark.id.uuidString)",
+                title: bookmark.title
+            )
+        } else {
+            recordedNewCheckIn = false
+        }
+        if recordedNewCheckIn, ReadingActivityStore.shared.summary(weeks: 1).todayCount == 1 {
+            showStatus("Checked in today · 1 article read")
+        }
+
         let cachedPlainCount = HTMLTextExtractor.plainText(from: activeBodyHTML, maxLength: 0).count
         let shouldFetchFull: Bool
         if bookmark != nil {
