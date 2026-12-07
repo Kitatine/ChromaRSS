@@ -22,6 +22,7 @@ struct InoreaderDrawerView: View {
 
     @Query(sort: \Feed.title) private var feeds: [Feed]
     @Query(sort: \Article.sortDate, order: .reverse) private var allArticles: [Article]
+    @Query(sort: \BookmarkItem.createdAt, order: .reverse) private var bookmarks: [BookmarkItem]
 
     @State private var isProfileDropdownOpen = false
     @State private var collapsedFolders: Set<String> = []
@@ -375,7 +376,7 @@ struct InoreaderDrawerView: View {
             smartStreamRow(title: "All Articles", systemImage: "newspaper", count: stats.unreadCount, item: .all)
             smartStreamRow(title: "Unread", systemImage: "circle.inset.filled", count: stats.unreadCount, item: .unread)
             smartStreamRow(title: "Today", systemImage: "sun.max", count: stats.todayCount, item: .today)
-            smartStreamRow(title: "Read later", systemImage: "bookmark", count: stats.savedCount, item: .saved)
+            smartStreamRow(title: "Bookmarks", systemImage: "bookmark.fill", count: bookmarks.count, item: .saved)
             drawerUtilityRow(title: "Library", systemImage: "square.grid.2x2", badgeCount: 0, badgeAccent: accent.color) {
                 closeAndRun { onSelectTab("library") }
             }
