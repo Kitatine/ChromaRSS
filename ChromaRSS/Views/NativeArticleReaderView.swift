@@ -30,6 +30,7 @@ struct NativeArticleReaderView: View {
 
     @Environment(ExtensionManager.self) private var manager
     @Environment(AppSettings.self) private var settings
+    @Environment(\.modelContext) private var modelContext
     @Environment(\.chromaTheme) private var theme
     @Environment(\.chromaHeadlineDesign) private var headlineDesign
     @Environment(\.chromaAccent) private var accent
@@ -47,6 +48,7 @@ struct NativeArticleReaderView: View {
     @State private var bookmarkDraft: BookmarkDraft?
     @State private var editingBookmark: BookmarkItem?
     @State private var isSavedSnippetExpanded = true
+    @State private var copiedSavedSnippet = false
 
     private var itemUniqueKey: String {
         if let article { return "article-\(article.uniqueKey)" }
@@ -66,12 +68,16 @@ struct NativeArticleReaderView: View {
         article?.feed?.title ?? bookmark?.sourceName?.nilIfEmpty ?? bookmark?.displayHost ?? "Site"
     }
 
+    private var bookmarkCachedHTML: String {
+        bookmark?.cachedContentHTML?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
     private var itemInitialHTML: String {
         if let article {
             return article.contentHTML ?? article.summary ?? ""
         }
-        if let bookmark {
-            return bookmark.cachedContentHTML ?? bookmark.snippetText ?? ""
+        if bookmark != nil {
+            return bookmarkCachedHTML
         }
         return ""
     }
@@ -231,7 +237,7 @@ struct NativeArticleReaderView: View {
         .overlay(alignment: .bottom) {
             if !currentSelection.isEmpty && activeTab?.isExtensionPage != true {
                 Button {
-                    presentSnippetDraft(selectedText: currentSelection)
+                    Task { await captureAndPresentSnippetDraft(tab: activeTab) }
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "quote.bubble.fill")
@@ -281,6 +287,21 @@ struct NativeArticleReaderView: View {
                 Spacer(minLength: 4)
 
                 Button {
+                    ChromaClipboard.copy(snippet)
+                    copiedSavedSnippet = true
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .seconds(1.4))
+                        copiedSavedSnippet = false
+                    }
+                } label: {
+                    Image(systemName: copiedSavedSnippet ? "checkmark" : "doc.on.doc")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(copiedSavedSnippet ? ChromaPalette.emerald : .secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Copy Saved Snippet")
+
+                Button {
                     withAnimation(.snappy(duration: 0.2)) {
                         isSavedSnippetExpanded.toggle()
                     }
@@ -293,14 +314,13 @@ struct NativeArticleReaderView: View {
             }
 
             if isSavedSnippetExpanded {
-                HStack(alignment: .top, spacing: ChromaSpacing.xs) {
-                    RoundedRectangle(cornerRadius: 2)
-                        .fill(accent.color)
-                        .frame(width: 3)
-                    Text("“\(snippet)”")
-                        .font(.caption)
-                        .foregroundStyle(.primary)
-                        .lineLimit(4)
+                ViewThatFits(in: .vertical) {
+                    snippetQuoteBody(bookmark: bookmark, snippet: snippet)
+                        .fixedSize(horizontal: false, vertical: true)
+                    ScrollView(.vertical, showsIndicators: true) {
+                        snippetQuoteBody(bookmark: bookmark, snippet: snippet)
+                    }
+                    .frame(height: 200)
                 }
             }
         }
@@ -310,6 +330,35 @@ struct NativeArticleReaderView: View {
         .overlay(alignment: .bottom) {
             Divider().opacity(0.45)
         }
+    }
+
+    private func snippetQuoteBody(bookmark: BookmarkItem, snippet: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("“\(snippet)”")
+                .font(.caption)
+                .foregroundStyle(.primary)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 10)
+                .overlay(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(accent.color)
+                        .frame(width: 3)
+                }
+            if let note = bookmark.note?.nilIfEmpty {
+                HStack(alignment: .top, spacing: 5) {
+                    Image(systemName: "note.text")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Text(note)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder
@@ -465,7 +514,7 @@ struct NativeArticleReaderView: View {
             Divider()
 
             Button {
-                presentPageBookmarkDraft()
+                Task { await presentPageBookmarkDraft() }
             } label: {
                 Label("Bookmark Page with Tags…", systemImage: "bookmark.badge.plus")
             }
@@ -543,7 +592,8 @@ struct NativeArticleReaderView: View {
                 fontScale: settings.readerFontScale,
                 titleOverride: titleOverride,
                 authorOverride: authorOverride,
-                baseURLOverride: baseURLOverride
+                baseURLOverride: baseURLOverride,
+                isLoadingFullText: isFetchingFullText
             )
         }
         return NativeReaderHTMLBuilder.buildHTML(
@@ -569,6 +619,20 @@ struct NativeArticleReaderView: View {
         mode = .nativeReader
         activeBodyHTML = itemInitialHTML
 
+        let cachedPlainCount = HTMLTextExtractor.plainText(from: activeBodyHTML, maxLength: 0).count
+        let shouldFetchFull: Bool
+        if bookmark != nil {
+            shouldFetchFull = itemResolvedURL != nil && (bookmarkCachedHTML.isEmpty || cachedPlainCount < 1200)
+        } else {
+            shouldFetchFull = cachedPlainCount < 360 && itemResolvedURL != nil
+        }
+
+        if shouldFetchFull && bookmark != nil && bookmarkCachedHTML.isEmpty {
+            isFetchingFullText = true
+        } else {
+            isFetchingFullText = false
+        }
+
         let slug = itemUniqueKey
             .data(using: .utf8)?
             .base64EncodedString()
@@ -580,6 +644,7 @@ struct NativeArticleReaderView: View {
         let initialHTML = buildHTMLForCurrentItem(bodyHTML: activeBodyHTML)
 
         guard let localURL = try? await LocalReaderServer.shared.publish(html: initialHTML, slug: String(slug)) else {
+            isFetchingFullText = false
             return
         }
         readerURL = localURL
@@ -594,33 +659,71 @@ struct NativeArticleReaderView: View {
         configureWebViewAppearance(session?.activeTab?.webView)
         syncWebViewBackForwardGestures(for: session?.activeTab)
 
-        let plainCount = HTMLTextExtractor.plainText(from: activeBodyHTML, maxLength: 0).count
-        if plainCount < 360, itemResolvedURL != nil {
-            await fetchFullArticleAndReload(force: false)
+        if shouldFetchFull {
+            await fetchFullArticleAndReload(force: bookmark != nil && bookmarkCachedHTML.isEmpty, alreadyMarkedFetching: isFetchingFullText)
         }
     }
 
-    private func fetchFullArticleAndReload(force: Bool) async {
-        guard let url = itemResolvedURL, !isFetchingFullText else { return }
-        isFetchingFullText = true
+    private func fetchFullArticleAndReload(force: Bool, alreadyMarkedFetching: Bool = false) async {
+        guard let url = itemResolvedURL else {
+            isFetchingFullText = false
+            return
+        }
+        if !alreadyMarkedFetching {
+            guard !isFetchingFullText else { return }
+            isFetchingFullText = true
+        }
         defer { isFetchingFullText = false }
 
-        if let extracted = await ArticleContentFetcher.fetchExtractedArticle(from: url) {
+        let needsBookmarkBackfill = bookmark != nil && bookmarkCachedHTML.isEmpty
+        if let extracted = await ArticleContentFetcher.fetchExtractedArticle(
+            from: url,
+            allowRenderedFallback: bookmark != nil || force
+        ) {
             let currentPlain = HTMLTextExtractor.plainText(from: activeBodyHTML, maxLength: 0).count
             let fetchedPlain = HTMLTextExtractor.plainText(from: extracted.contentHTML, maxLength: 0).count
-            guard force || fetchedPlain > currentPlain + 140 else { return }
-
-            activeBodyHTML = extracted.contentHTML
-            let updatedHTML = buildHTMLForCurrentItem(bodyHTML: extracted.contentHTML)
-            if let existingSlug = readerURL?.lastPathComponent, mode == .nativeReader {
-                let banner: String
-                switch extracted.engine {
-                case "defuddle-auth": banner = "Full article · Signed-in Defuddle"
-                case "fallback-auth": banner = "Full article · Signed-in Session"
-                case "defuddle": banner = "Full article · Defuddle"
-                default: banner = "Loaded full article"
+            if force || needsBookmarkBackfill || fetchedPlain > currentPlain + 140 {
+                activeBodyHTML = extracted.contentHTML
+                if let bookmark {
+                    bookmark.cachedContentHTML = extracted.contentHTML
+                    let trimmedTitle = bookmark.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmedTitle.isEmpty || trimmedTitle == bookmark.displayHost || trimmedTitle == bookmark.url,
+                       let fetchedTitle = extracted.title?.nilIfEmpty {
+                        bookmark.title = fetchedTitle
+                    }
+                    try? modelContext.save()
+                } else if let article,
+                          (article.contentHTML?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) {
+                    article.contentHTML = extracted.contentHTML
+                    try? modelContext.save()
                 }
-                await publishAndShowHTML(updatedHTML, slug: existingSlug, tab: session?.activeTab, banner: banner)
+
+                isFetchingFullText = false
+                let updatedHTML = buildHTMLForCurrentItem(bodyHTML: extracted.contentHTML)
+                if let existingSlug = readerURL?.lastPathComponent, mode == .nativeReader {
+                    let banner: String
+                    switch extracted.engine {
+                    case "defuddle-auth": banner = "Full article · Signed-in Defuddle"
+                    case "fallback-auth": banner = "Full article · Signed-in Session"
+                    case "defuddle": banner = "Full article · Defuddle"
+                    default: banner = "Loaded full article"
+                    }
+                    await publishAndShowHTML(updatedHTML, slug: existingSlug, tab: session?.activeTab, banner: banner)
+                }
+                return
+            }
+        }
+
+        // Extraction returned nil or could not improve an empty bookmark body.
+        isFetchingFullText = false
+        if let bookmark, bookmarkCachedHTML.isEmpty {
+            if !bookmark.isSnippet {
+                mode = .webPage
+                session?.activeTab?.load(url)
+                showStatus("Opened live webpage")
+            } else if let existingSlug = readerURL?.lastPathComponent, mode == .nativeReader {
+                let updatedHTML = buildHTMLForCurrentItem(bodyHTML: activeBodyHTML)
+                await publishAndShowHTML(updatedHTML, slug: existingSlug, tab: session?.activeTab, banner: "Showing saved snippet")
             }
         }
     }
@@ -695,17 +798,18 @@ struct NativeArticleReaderView: View {
         }
     }
 
-    private func presentPageBookmarkDraft() {
+    private func presentPageBookmarkDraft() async {
         let activeTab = session?.activeTab
         let currentWebURL = activeTab?.url?.host != "127.0.0.1" ? activeTab?.url : nil
         let targetURL = (currentWebURL ?? itemResolvedURL)?.absoluteString ?? bookmark?.url ?? article?.link ?? ""
         let targetTitle = (currentWebURL != nil ? activeTab?.title.nilIfEmpty : nil) ?? itemTitle
+        let cachedHTML = await resolvedBookmarkContentHTML(tab: activeTab, pageURL: currentWebURL ?? itemResolvedURL)
         bookmarkDraft = BookmarkDraft(
             url: targetURL,
             title: targetTitle,
             sourceName: itemSourceTitle,
             imageURL: article?.imageURL ?? bookmark?.imageURL,
-            cachedContentHTML: activeBodyHTML.nilIfEmpty ?? itemInitialHTML.nilIfEmpty,
+            cachedContentHTML: cachedHTML,
             isSnippetMode: false,
             linkedArticle: article
         )
@@ -721,24 +825,39 @@ struct NativeArticleReaderView: View {
                 }
             }
         }
-        presentSnippetDraft(selectedText: resolvedSelection)
+        await presentSnippetDraft(selectedText: resolvedSelection)
     }
 
-    private func presentSnippetDraft(selectedText: String) {
+    private func presentSnippetDraft(selectedText: String) async {
         let activeTab = session?.activeTab
         let currentWebURL = activeTab?.url?.host != "127.0.0.1" ? activeTab?.url : nil
         let targetURL = (currentWebURL ?? itemResolvedURL)?.absoluteString ?? bookmark?.url ?? article?.link ?? ""
         let targetTitle = (currentWebURL != nil ? activeTab?.title.nilIfEmpty : nil) ?? itemTitle
+        let cachedHTML = await resolvedBookmarkContentHTML(tab: activeTab, pageURL: currentWebURL ?? itemResolvedURL)
         bookmarkDraft = BookmarkDraft(
             url: targetURL,
             title: targetTitle,
             sourceName: itemSourceTitle,
             snippetText: selectedText,
             imageURL: article?.imageURL ?? bookmark?.imageURL,
-            cachedContentHTML: activeBodyHTML.nilIfEmpty ?? itemInitialHTML.nilIfEmpty,
+            cachedContentHTML: cachedHTML,
             isSnippetMode: true,
             linkedArticle: article
         )
+    }
+
+    private func resolvedBookmarkContentHTML(tab: BrowserTabAdapter?, pageURL: URL?) async -> String? {
+        let existing = activeBodyHTML.nilIfEmpty ?? itemInitialHTML.nilIfEmpty
+        let existingLength = existing.map { HTMLTextExtractor.plainText(from: $0, maxLength: 0).count } ?? 0
+        if mode == .webPage || existingLength < 360,
+           let webView = tab?.webView,
+           let pageURL,
+           let rawHTML = try? await webView.evaluateJavaScript("document.documentElement ? document.documentElement.outerHTML : ''") as? String,
+           !rawHTML.isEmpty,
+           let extracted = await DefuddleExtractor.shared.extract(rawHTML: rawHTML, pageURL: pageURL) {
+            return extracted.contentHTML
+        }
+        return existing
     }
 
     private func isDifferentArticlePage(_ current: URL, from original: URL?) -> Bool {

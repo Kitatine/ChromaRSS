@@ -320,17 +320,20 @@ struct ExtensionBrowserView: View {
 
             Menu {
                 Button {
-                    let currentURL = tab?.url ?? target.url
-                    let currentTitle = tab?.title.nilIfEmpty ?? target.title
-                    bookmarkDraft = BookmarkDraft(
-                        url: currentURL.absoluteString,
-                        title: currentTitle,
-                        sourceName: target.article?.feed?.title ?? currentURL.host,
-                        imageURL: target.article?.imageURL,
-                        cachedContentHTML: target.article?.contentHTML ?? target.article?.summary,
-                        isSnippetMode: false,
-                        linkedArticle: target.article
-                    )
+                    Task {
+                        let currentURL = tab?.url ?? target.url
+                        let currentTitle = tab?.title.nilIfEmpty ?? target.title
+                        let capturedHTML = await captureReadableHTML(tab: tab, url: currentURL, fallback: target.article?.contentHTML ?? target.article?.summary)
+                        bookmarkDraft = BookmarkDraft(
+                            url: currentURL.absoluteString,
+                            title: currentTitle,
+                            sourceName: target.article?.feed?.title ?? currentURL.host,
+                            imageURL: target.article?.imageURL,
+                            cachedContentHTML: capturedHTML,
+                            isSnippetMode: false,
+                            linkedArticle: target.article
+                        )
+                    }
                 } label: {
                     Label("Bookmark Page with Tags…", systemImage: "bookmark.badge.plus")
                 }
@@ -344,13 +347,14 @@ struct ExtensionBrowserView: View {
                         }
                         let currentURL = tab?.url ?? target.url
                         let currentTitle = tab?.title.nilIfEmpty ?? target.title
+                        let capturedHTML = await captureReadableHTML(tab: tab, url: currentURL, fallback: target.article?.contentHTML ?? target.article?.summary)
                         bookmarkDraft = BookmarkDraft(
                             url: currentURL.absoluteString,
                             title: currentTitle,
                             sourceName: target.article?.feed?.title ?? currentURL.host,
                             snippetText: selected,
                             imageURL: target.article?.imageURL,
-                            cachedContentHTML: target.article?.contentHTML ?? target.article?.summary,
+                            cachedContentHTML: capturedHTML,
                             isSnippetMode: true,
                             linkedArticle: target.article
                         )
@@ -498,5 +502,17 @@ struct ExtensionBrowserView: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showSummary = false } } }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    private func captureReadableHTML(tab: BrowserTabAdapter?, url: URL, fallback: String?) async -> String? {
+        let fallbackPlainLength = fallback.map { HTMLTextExtractor.plainText(from: $0, maxLength: 0).count } ?? 0
+        if fallbackPlainLength < 360 || url != target.url,
+           let webView = tab?.webView,
+           let rawHTML = try? await webView.evaluateJavaScript("document.documentElement ? document.documentElement.outerHTML : ''") as? String,
+           !rawHTML.isEmpty,
+           let extracted = await DefuddleExtractor.shared.extract(rawHTML: rawHTML, pageURL: url) {
+            return extracted.contentHTML
+        }
+        return fallback
     }
 }
