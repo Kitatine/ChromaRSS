@@ -1,6 +1,7 @@
 import SwiftUI
 import SwiftData
 import WebKit
+import CryptoKit
 import ChromaRSSCore
 
 enum ReaderDisplayMode: Hashable {
@@ -49,6 +50,9 @@ struct NativeArticleReaderView: View {
     @State private var editingBookmark: BookmarkItem?
     @State private var isSavedSnippetExpanded = true
     @State private var copiedSavedSnippet = false
+    @State private var lastRenderedHTML: String = ""
+    @State private var loopbackRecoveryAttempts: Int = 0
+    @State private var didDisappear = false
 
     private var itemUniqueKey: String {
         if let article { return "article-\(article.uniqueKey)" }
@@ -118,8 +122,11 @@ struct NativeArticleReaderView: View {
 
     private func readerWithLifecycle(activeTab: BrowserTabAdapter?, currentSelection: String) -> some View {
         readerWithStyleObservers(
-            readerWithGestureObservers(
-                readerSurface(activeTab: activeTab, currentSelection: currentSelection),
+            readerWithRecoveryObservers(
+                readerWithGestureObservers(
+                    readerSurface(activeTab: activeTab, currentSelection: currentSelection),
+                    activeTab: activeTab
+                ),
                 activeTab: activeTab
             )
         )
@@ -143,7 +150,14 @@ struct NativeArticleReaderView: View {
         .task(id: itemUniqueKey) {
             await prepareReader()
         }
+        .onAppear {
+            if didDisappear && session == nil {
+                didDisappear = false
+                Task { await prepareReader() }
+            }
+        }
         .onDisappear {
+            didDisappear = true
             session?.end()
             session = nil
         }
@@ -168,6 +182,36 @@ struct NativeArticleReaderView: View {
             .onChange(of: activeTab?.id) { _, _ in
                 syncWebViewBackForwardGestures(for: activeTab)
             }
+    }
+
+    private func readerWithRecoveryObservers<Content: View>(_ content: Content, activeTab: BrowserTabAdapter?) -> some View {
+        let errorValue = activeTab?.loadError
+        let crashCount = activeTab?.webProcessTerminatedCount ?? 0
+        return content
+            .onChange(of: errorValue) { _, newError in
+                handleLoopbackLoadError(newError, tab: activeTab)
+            }
+            .onChange(of: crashCount) { _, _ in
+                handleWebProcessTermination(tab: activeTab)
+            }
+    }
+
+    private func handleLoopbackLoadError(_ newError: String?, tab: BrowserTabAdapter?) {
+        guard mode == .nativeReader,
+              let newError, !newError.isEmpty,
+              !lastRenderedHTML.isEmpty else { return }
+        if loopbackRecoveryAttempts == 0 {
+            loopbackRecoveryAttempts += 1
+            LocalReaderServer.shared.restart()
+            Task { await republishAfterLoopbackError(tab: tab) }
+        } else {
+            tab?.loadHTMLString(lastRenderedHTML, baseURL: itemResolvedURL)
+        }
+    }
+
+    private func handleWebProcessTermination(tab: BrowserTabAdapter?) {
+        guard mode == .nativeReader, !lastRenderedHTML.isEmpty else { return }
+        Task { await republishAfterLoopbackError(tab: tab) }
     }
 
     private func readerWithStyleObservers<Content: View>(_ content: Content) -> some View {
@@ -218,6 +262,36 @@ struct NativeArticleReaderView: View {
                     }
                     .font(.caption.weight(.semibold))
                     .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+                .padding(.horizontal, ChromaSpacing.m)
+                .padding(.vertical, ChromaSpacing.xs)
+                .background(.ultraThinMaterial)
+            } else if mode == .webPage, let loadError = activeTab?.loadError, !loadError.isEmpty {
+                HStack(spacing: ChromaSpacing.s) {
+                    Image(systemName: "wifi.exclamationmark")
+                        .foregroundStyle(ChromaPalette.coral)
+                    Text(loadError)
+                        .font(.caption)
+                        .lineLimit(1)
+                    Spacer()
+                    Button("Retry") {
+                        activeTab?.stopOrReload()
+                    }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    Button("Reader") {
+                        if let localURL = readerURL {
+                            mode = .nativeReader
+                            activeTab?.load(localURL)
+                        } else if !lastRenderedHTML.isEmpty {
+                            mode = .nativeReader
+                            activeTab?.loadHTMLString(lastRenderedHTML, baseURL: itemResolvedURL)
+                        }
+                    }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.bordered)
                     .controlSize(.small)
                 }
                 .padding(.horizontal, ChromaSpacing.m)
@@ -617,6 +691,7 @@ struct NativeArticleReaderView: View {
         hasTriggeredAutoTranslate = false
         isTranslationActive = false
         mode = .nativeReader
+        loopbackRecoveryAttempts = 0
         activeBodyHTML = itemInitialHTML
 
         let recordedNewCheckIn: Bool
@@ -651,34 +726,51 @@ struct NativeArticleReaderView: View {
             isFetchingFullText = false
         }
 
-        let slug = itemUniqueKey
-            .data(using: .utf8)?
-            .base64EncodedString()
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "=", with: "")
-            .prefix(24) ?? "article"
-
+        let slug = Self.stableSlug(for: itemUniqueKey)
         let initialHTML = buildHTMLForCurrentItem(bodyHTML: activeBodyHTML)
+        lastRenderedHTML = initialHTML
 
-        guard let localURL = try? await LocalReaderServer.shared.publish(html: initialHTML, slug: String(slug)) else {
-            isFetchingFullText = false
-            return
-        }
-        readerURL = localURL
-
-        if let existingSession = session {
-            existingSession.navigateActiveTab(to: localURL)
+        if let localURL = try? await LocalReaderServer.shared.publish(html: initialHTML, slug: slug) {
+            readerURL = localURL
+            if let existingSession = session {
+                existingSession.navigateActiveTab(to: localURL)
+            } else {
+                let newSession = BrowserSession(manager: manager)
+                session = newSession
+                newSession.start(initialURL: localURL)
+            }
         } else {
-            let newSession = BrowserSession(manager: manager)
-            session = newSession
-            newSession.start(initialURL: localURL)
+            // Fall back directly to in-memory HTML so the reader never renders blank if loopback fails.
+            readerURL = nil
+            if let existingSession = session {
+                existingSession.loadHTMLString(initialHTML, baseURL: itemResolvedURL)
+            } else {
+                let newSession = BrowserSession(manager: manager)
+                session = newSession
+                newSession.start(initialURL: itemResolvedURL ?? URL(string: "about:blank")!)
+                newSession.loadHTMLString(initialHTML, baseURL: itemResolvedURL)
+            }
         }
         configureWebViewAppearance(session?.activeTab?.webView)
         syncWebViewBackForwardGestures(for: session?.activeTab)
 
         if shouldFetchFull {
             await fetchFullArticleAndReload(force: bookmark != nil && bookmarkCachedHTML.isEmpty, alreadyMarkedFetching: isFetchingFullText)
+        }
+    }
+
+    private static func stableSlug(for key: String) -> String {
+        let digest = SHA256.hash(data: Data(key.utf8))
+        return digest.prefix(12).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func republishAfterLoopbackError(tab: BrowserTabAdapter?) async {
+        let slug = Self.stableSlug(for: "\(itemUniqueKey)-\(loopbackRecoveryAttempts)")
+        if let recoveredURL = try? await LocalReaderServer.shared.publish(html: lastRenderedHTML, slug: slug) {
+            readerURL = recoveredURL
+            tab?.load(recoveredURL)
+        } else {
+            tab?.loadHTMLString(lastRenderedHTML, baseURL: itemResolvedURL)
         }
     }
 
@@ -772,14 +864,17 @@ struct NativeArticleReaderView: View {
     }
 
     private func publishAndShowHTML(_ html: String, slug: String, tab: BrowserTabAdapter?, banner: String) async {
-        guard let republishedURL = try? await LocalReaderServer.shared.publish(html: html, slug: slug) else {
-            return
-        }
-        readerURL = republishedURL
+        lastRenderedHTML = html
         mode = .nativeReader
         hasTriggeredAutoTranslate = false
         isTranslationActive = false
-        tab?.load(republishedURL)
+        if let republishedURL = try? await LocalReaderServer.shared.publish(html: html, slug: slug) {
+            readerURL = republishedURL
+            tab?.load(republishedURL)
+        } else {
+            readerURL = nil
+            tab?.loadHTMLString(html, baseURL: itemResolvedURL)
+        }
         showStatus(banner)
     }
 
