@@ -14,12 +14,24 @@ public struct RSSHubInstancePreset: Sendable, Identifiable, Equatable {
 /// Utilities for normalizing `rsshub://` routes, mapping them onto the configured RSSHub instance,
 /// and deriving suggested RSSHub routes for popular websites that do not publish native RSS feeds.
 public enum RSSHubResolver {
-    public static let defaultInstanceURL = "https://rsshub.app"
+    public static let defaultInstanceURL = "https://rsshub.rssforever.com"
+
+    public static let publicMirrorFallbackURLs: [String] = [
+        "https://rsshub.rssforever.com",
+        "https://rsshub.cups.moe"
+    ]
+
+    public static let legacyPublicInstanceHosts: Set<String> = [
+        "rsshub.app",
+        "rsshub.rssforever.com",
+        "rsshub.cups.moe",
+        "rsshub.pseudoyu.com"
+    ]
 
     public static let publicInstancePresets: [RSSHubInstancePreset] = [
-        RSSHubInstancePreset(name: "Official (rsshub.app)", url: "https://rsshub.app"),
         RSSHubInstancePreset(name: "Mirror (rsshub.rssforever.com)", url: "https://rsshub.rssforever.com"),
-        RSSHubInstancePreset(name: "Mirror (rsshub.pseudoyu.com)", url: "https://rsshub.pseudoyu.com")
+        RSSHubInstancePreset(name: "Mirror (rsshub.cups.moe)", url: "https://rsshub.cups.moe"),
+        RSSHubInstancePreset(name: "Official (rsshub.app)", url: "https://rsshub.app")
     ]
 
     private static let wrapperChars = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "<>\"'"))
@@ -64,6 +76,38 @@ public enum RSSHubResolver {
         }
         guard !route.isEmpty else { return nil }
         return "rsshub://\(route)"
+    }
+
+    public static func isKnownPublicInstance(_ instanceBaseURL: String) -> Bool {
+        guard let host = normalizedBaseURL(instanceBaseURL)?.host?.lowercased() else {
+            return true
+        }
+        return legacyPublicInstanceHosts.contains(host)
+    }
+
+    public static func candidateFetchURLs(
+        for feedURLString: String,
+        instanceBaseURL: String = defaultInstanceURL
+    ) -> [URL] {
+        let trimmed = feedURLString.trimmingCharacters(in: wrapperChars)
+        guard isRSSHubScheme(trimmed) else {
+            return URL(string: trimmed).map { [$0] } ?? []
+        }
+
+        var candidates: [URL] = []
+        var seen: Set<String> = []
+        func appendIfNew(_ url: URL?) {
+            guard let url, seen.insert(url.absoluteString).inserted else { return }
+            candidates.append(url)
+        }
+
+        appendIfNew(resolveFetchURL(for: trimmed, instanceBaseURL: instanceBaseURL))
+        if isKnownPublicInstance(instanceBaseURL) {
+            for mirror in publicMirrorFallbackURLs {
+                appendIfNew(resolveFetchURL(for: trimmed, instanceBaseURL: mirror))
+            }
+        }
+        return candidates
     }
 
     public static func resolveFetchURL(

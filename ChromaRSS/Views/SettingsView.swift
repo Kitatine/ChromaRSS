@@ -111,7 +111,7 @@ struct SettingsView: View {
                     .disabled(feeds.isEmpty)
                 }
                 Section {
-                    TextField("https://rsshub.app", text: $settings.rssHubInstanceURL)
+                    TextField("https://rsshub.rssforever.com", text: $settings.rssHubInstanceURL)
                         .chromaURLField()
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: ChromaSpacing.xs) {
@@ -140,7 +140,7 @@ struct SettingsView: View {
                 } header: {
                     Text("RSSHub Instance")
                 } footer: {
-                    Text("Feeds using rsshub:// routes dynamically resolve through this server. Point it to a public mirror or your own self-hosted Docker instance.")
+                    Text("Feeds using rsshub:// routes resolve through this server and automatically fail over across healthy public mirrors if a public host blocks requests. Custom self-hosted instances stay private without failover.")
                 }
                 .id("rsshubSection")
                 Section {
