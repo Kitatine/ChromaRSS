@@ -37,6 +37,7 @@ struct InoreaderWorkspaceView: View {
     @State private var chooseFolderFeed: Feed?
     @State private var collapsedFolders: Set<String> = []
     @State private var draggedFolder: String?
+    @State private var showReadingHeatmap = false
 
     var body: some View {
         @Bindable var m = manager
@@ -66,6 +67,7 @@ struct InoreaderWorkspaceView: View {
             }
         }
         .sheet(item: $chooseFolderFeed) { ChooseFeedFolderSheet(feed: $0) }
+        .sheet(isPresented: $showReadingHeatmap) { ReadingHeatmapSheet() }
         .sheet(item: $m.optionsRequest) { request in
             ExtensionOptionsSheet(extensionContext: request.context)
         }
@@ -94,6 +96,14 @@ struct InoreaderWorkspaceView: View {
         let groups = Dictionary(grouping: feeds) { FeedGrouping.folderName(for: $0) }
 
         return List(selection: $selection) {
+            Section {
+                ReadingHeatmapCompactCard {
+                    showReadingHeatmap = true
+                }
+                .listRowInsets(EdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6))
+                .listRowBackground(Color.clear)
+            }
+
             Section("Smart Streams") {
                 sidebarBadgeRow(title: "Unread", systemImage: "circle.inset.filled", tint: accent.color, count: unreadCount)
                     .tag(WorkspaceSidebarItem.unread)
