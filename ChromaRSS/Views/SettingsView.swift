@@ -1,6 +1,7 @@
 import SwiftUI
 import SwiftData
 import WebKit
+import ChromaRSSCore
 
 struct SettingsView: View {
     @Environment(AppSettings.self) private var settings
@@ -19,7 +20,8 @@ struct SettingsView: View {
     var body: some View {
         @Bindable var settings = settings
         NavigationStack {
-            Form {
+            ScrollViewReader { proxy in
+                Form {
                 Section {
                     HStack(spacing: ChromaSpacing.s) {
                         ProfileAvatarView(profile: profileManager.activeProfile, size: 36)
@@ -109,6 +111,39 @@ struct SettingsView: View {
                     .disabled(feeds.isEmpty)
                 }
                 Section {
+                    TextField("https://rsshub.app", text: $settings.rssHubInstanceURL)
+                        .chromaURLField()
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: ChromaSpacing.xs) {
+                            ForEach(RSSHubResolver.publicInstancePresets) { preset in
+                                let isSelected = RSSHubResolver.normalizedBaseURL(settings.rssHubInstanceURL)?.absoluteString == preset.url
+                                Button(preset.name) {
+                                    settings.rssHubInstanceURL = preset.url
+                                }
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .chromaPillSurface(theme: theme, isSelected: isSelected)
+                                .buttonStyle(.plain)
+                            }
+                            Button("Reset") {
+                                settings.rssHubInstanceURL = RSSHubResolver.defaultInstanceURL
+                            }
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .chromaPillSurface(theme: theme, isSelected: false)
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                } header: {
+                    Text("RSSHub Instance")
+                } footer: {
+                    Text("Feeds using rsshub:// routes dynamically resolve through this server. Point it to a public mirror or your own self-hosted Docker instance.")
+                }
+                .id("rsshubSection")
+                Section {
                     Button("Clear Website Cache") {
                         Task {
                             let types: Set<String> = [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache]
@@ -117,9 +152,18 @@ struct SettingsView: View {
                         }
                     }
                 }
+                }
+                .formStyle(.grouped)
+                .scrollContentBackground(.hidden)
+                .onAppear {
+                    if CommandLine.arguments.contains("--sim-scroll-rsshub") {
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(150))
+                            proxy.scrollTo("rsshubSection", anchor: .center)
+                        }
+                    }
+                }
             }
-            .formStyle(.grouped)
-            .scrollContentBackground(.hidden)
             .chromaCanvasBackground()
             .navigationTitle("Settings")
             .fileImporter(isPresented: $importing, allowedContentTypes: [.xml, .plainText, .data]) { result in

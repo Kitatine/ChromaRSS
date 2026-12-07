@@ -366,3 +366,94 @@ final class PackageTests: XCTestCase {
         XCTAssertNil(ChromeWebStoreURL.crxDownloadURL(from: "https://example.com/foo.zip"))
     }
 }
+
+final class RSSHubResolverTests: XCTestCase {
+    func testCanonicalRSSHubURL() {
+        XCTAssertEqual(RSSHubResolver.canonicalRSSHubURL(from: "rsshub:///github/trending/daily/swift/"), "rsshub://github/trending/daily/swift")
+        XCTAssertEqual(RSSHubResolver.canonicalRSSHubURL(from: "  RSSHub://sspai/matrix?limit=10 "), "rsshub://sspai/matrix?limit=10")
+        XCTAssertNil(RSSHubResolver.canonicalRSSHubURL(from: "rsshub:///"))
+        XCTAssertNil(RSSHubResolver.canonicalRSSHubURL(from: "https://example.com/feed.xml"))
+    }
+
+    func testResolveFetchURL() {
+        XCTAssertEqual(
+            RSSHubResolver.resolveFetchURL(for: "rsshub://github/trending/daily/swift")?.absoluteString,
+            "https://rsshub.app/github/trending/daily/swift"
+        )
+        XCTAssertEqual(
+            RSSHubResolver.resolveFetchURL(
+                for: "rsshub://36kr/newsflashes?limit=20",
+                instanceBaseURL: "http://127.0.0.1:1200/"
+            )?.absoluteString,
+            "http://127.0.0.1:1200/36kr/newsflashes?limit=20"
+        )
+        XCTAssertEqual(
+            RSSHubResolver.resolveFetchURL(
+                for: "rsshub://sspai/matrix",
+                instanceBaseURL: "rsshub.pseudoyu.com/"
+            )?.absoluteString,
+            "https://rsshub.pseudoyu.com/sspai/matrix"
+        )
+        XCTAssertEqual(
+            RSSHubResolver.resolveFetchURL(for: "https://zenn.dev/feed", instanceBaseURL: "https://rsshub.app")?.absoluteString,
+            "https://zenn.dev/feed"
+        )
+    }
+
+    func testSuggestedRSSHubRoute() throws {
+        XCTAssertEqual(
+            RSSHubResolver.suggestedRSSHubRoute(for: try XCTUnwrap(URL(string: "https://t.me/s/ruanyf_weekly"))),
+            "rsshub://telegram/channel/ruanyf_weekly"
+        )
+        XCTAssertEqual(
+            RSSHubResolver.suggestedRSSHubRoute(for: try XCTUnwrap(URL(string: "https://t.me/openai"))),
+            "rsshub://telegram/channel/openai"
+        )
+        XCTAssertEqual(
+            RSSHubResolver.suggestedRSSHubRoute(for: try XCTUnwrap(URL(string: "https://github.com/trending/swift"))),
+            "rsshub://github/trending/daily/swift"
+        )
+        XCTAssertEqual(
+            RSSHubResolver.suggestedRSSHubRoute(for: try XCTUnwrap(URL(string: "https://github.com/trending"))),
+            "rsshub://github/trending/daily/any"
+        )
+        XCTAssertEqual(
+            RSSHubResolver.suggestedRSSHubRoute(for: try XCTUnwrap(URL(string: "https://space.bilibili.com/123456"))),
+            "rsshub://bilibili/user/video/123456"
+        )
+        XCTAssertEqual(
+            RSSHubResolver.suggestedRSSHubRoute(for: try XCTUnwrap(URL(string: "https://weibo.com/u/7890"))),
+            "rsshub://weibo/user/7890"
+        )
+        XCTAssertEqual(
+            RSSHubResolver.suggestedRSSHubRoute(for: try XCTUnwrap(URL(string: "https://x.com/elonmusk"))),
+            "rsshub://twitter/user/elonmusk"
+        )
+        XCTAssertNil(
+            RSSHubResolver.suggestedRSSHubRoute(for: try XCTUnwrap(URL(string: "https://x.com/explore")))
+        )
+        XCTAssertEqual(
+            RSSHubResolver.suggestedRSSHubRoute(for: try XCTUnwrap(URL(string: "https://www.zhihu.com/people/kaifulee"))),
+            "rsshub://zhihu/people/activities/kaifulee"
+        )
+        XCTAssertEqual(
+            RSSHubResolver.suggestedRSSHubRoute(for: try XCTUnwrap(URL(string: "https://www.xiaoyuzhoufm.com/podcast/6022a183"))),
+            "rsshub://xiaoyuzhou/podcast/6022a183"
+        )
+        XCTAssertEqual(
+            RSSHubResolver.suggestedRSSHubRoute(for: try XCTUnwrap(URL(string: "https://36kr.com/newsflashes"))),
+            "rsshub://36kr/newsflashes"
+        )
+        XCTAssertEqual(
+            RSSHubResolver.suggestedRSSHubRoute(for: try XCTUnwrap(URL(string: "https://sspai.com/matrix"))),
+            "rsshub://sspai/matrix"
+        )
+        XCTAssertEqual(
+            RSSHubResolver.suggestedRSSHubRoute(for: try XCTUnwrap(URL(string: "https://sspai.com"))),
+            "rsshub://sspai/index"
+        )
+        XCTAssertNil(
+            RSSHubResolver.suggestedRSSHubRoute(for: try XCTUnwrap(URL(string: "https://example.com/blog")))
+        )
+    }
+}

@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import ChromaRSSCore
 
 @MainActor
 @Observable
@@ -16,6 +17,7 @@ final class AppSettings {
         static let accentStyle = "accentStyle"
         static let autoTranslateInReader = "autoTranslateInReader"
         static let readerFontScale = "readerFontScale"
+        static let rssHubInstanceURL = "rssHubInstanceURL"
     }
 
     var defaultOpenInExtensionBrowser: Bool {
@@ -51,6 +53,9 @@ final class AppSettings {
     var readerFontScale: Double {
         didSet { UserDefaults.standard.set(readerFontScale, forKey: Key.readerFontScale) }
     }
+    var rssHubInstanceURL: String {
+        didSet { UserDefaults.standard.set(rssHubInstanceURL, forKey: Key.rssHubInstanceURL) }
+    }
 
     init() {
         let d = UserDefaults.standard
@@ -65,7 +70,8 @@ final class AppSettings {
             Key.surfaceStyle: SurfaceStyle.liquidGlass.rawValue,
             Key.accentStyle: AccentStyle.indigo.rawValue,
             Key.autoTranslateInReader: false,
-            Key.readerFontScale: 1.0
+            Key.readerFontScale: 1.0,
+            Key.rssHubInstanceURL: RSSHubResolver.defaultInstanceURL
         ])
         defaultOpenInExtensionBrowser = d.bool(forKey: Key.openInExtension)
         autoGrantExtensionPermissions = d.bool(forKey: Key.autoGrant)
@@ -79,6 +85,8 @@ final class AppSettings {
         autoTranslateInReader = d.bool(forKey: Key.autoTranslateInReader)
         let savedScale = d.double(forKey: Key.readerFontScale)
         readerFontScale = savedScale > 0.6 ? savedScale : 1.0
+        let savedRSSHub = d.string(forKey: Key.rssHubInstanceURL)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        rssHubInstanceURL = savedRSSHub.isEmpty ? RSSHubResolver.defaultInstanceURL : savedRSSHub
 
         let args = CommandLine.arguments
         if let raw = Self.launchValue("--sim-surface", in: args), let override = SurfaceStyle(rawValue: raw) {
@@ -98,5 +106,10 @@ final class AppSettings {
     static func launchValue(_ flag: String, in args: [String] = CommandLine.arguments) -> String? {
         guard let idx = args.firstIndex(of: flag), idx + 1 < args.count else { return nil }
         return args[idx + 1]
+    }
+
+    nonisolated static func currentRSSHubInstanceURL() -> String {
+        let raw = UserDefaults.standard.string(forKey: "rssHubInstanceURL")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return raw.isEmpty ? RSSHubResolver.defaultInstanceURL : raw
     }
 }

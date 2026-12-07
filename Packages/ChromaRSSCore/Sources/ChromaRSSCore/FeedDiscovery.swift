@@ -116,9 +116,46 @@ public enum FeedDiscovery {
         return try FeedParser.parse(data: data, baseURL: response.url ?? url)
     }
 
-    public static func resolveFeed(from userInput: String, session: URLSession = .shared) async throws -> (feedURL: URL, parsedFeed: ParsedFeed) {
+    public static func fetchFeed(
+        feedURLString: String,
+        rssHubInstanceURL: String = RSSHubResolver.defaultInstanceURL,
+        session: URLSession = .shared
+    ) async throws -> ParsedFeed {
+        guard let url = RSSHubResolver.resolveFetchURL(for: feedURLString, instanceBaseURL: rssHubInstanceURL) else {
+            throw FeedDiscoveryError.invalidURL
+        }
+        return try await fetchFeed(at: url, session: session)
+    }
+
+    public static func resolveFeed(
+        from userInput: String,
+        rssHubInstanceURL: String = RSSHubResolver.defaultInstanceURL,
+        session: URLSession = .shared
+    ) async throws -> (feedURL: URL, parsedFeed: ParsedFeed) {
+        if RSSHubResolver.isRSSHubScheme(userInput) {
+            guard let canonical = RSSHubResolver.canonicalRSSHubURL(from: userInput),
+                  let canonicalURL = URL(string: canonical),
+                  let fetchURL = RSSHubResolver.resolveFetchURL(for: canonical, instanceBaseURL: rssHubInstanceURL) else {
+                throw FeedDiscoveryError.invalidURL
+            }
+            let parsed = try await fetchFeed(at: fetchURL, session: session)
+            return (canonicalURL, parsed)
+        }
+
         guard let url = normalizedURL(from: userInput) else { throw FeedDiscoveryError.invalidURL }
-        let (data, response) = try await fetch(url: url, session: session)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await fetch(url: url, session: session)
+        } catch {
+            if let route = RSSHubResolver.suggestedRSSHubRoute(for: url),
+               let routeURL = URL(string: route),
+               let resolved = RSSHubResolver.resolveFetchURL(for: route, instanceBaseURL: rssHubInstanceURL),
+               let parsed = try? await fetchFeed(at: resolved, session: session) {
+                return (routeURL, parsed)
+            }
+            throw error
+        }
         let finalURL = response.url ?? url
         if let feed = try? FeedParser.parse(data: data, baseURL: finalURL) {
             return (finalURL, feed)
@@ -184,6 +221,14 @@ public enum FeedDiscovery {
                 return (r.url ?? c, feed)
             }
         }
+
+        if let route = RSSHubResolver.suggestedRSSHubRoute(for: finalURL),
+           let routeURL = URL(string: route),
+           let resolved = RSSHubResolver.resolveFetchURL(for: route, instanceBaseURL: rssHubInstanceURL),
+           let parsed = try? await fetchFeed(at: resolved, session: session) {
+            return (routeURL, parsed)
+        }
+
         throw FeedDiscoveryError.noFeedFound
     }
 }
