@@ -2,6 +2,7 @@
 .swiftpm/
 build/
 DerivedData/
+ChromaRSS/LocalSigning.xcconfig
 *.xcuserstate
 xcuserdata/
 .DS_Store
