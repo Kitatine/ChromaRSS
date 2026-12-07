@@ -42,6 +42,7 @@ final class BrowserTabAdapter: NSObject, WKWebExtensionTab, WKNavigationDelegate
     private(set) var canGoForward = false
     private(set) var isExtensionPage: Bool
     private(set) var loadError: String?
+    private(set) var webProcessTerminatedCount: Int = 0
 
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
 
@@ -52,7 +53,15 @@ final class BrowserTabAdapter: NSObject, WKWebExtensionTab, WKNavigationDelegate
         self.webView = BrowserTabAdapter.makeWebView(session: session, forExtensionURL: initialURL)
         super.init()
         attach(webView)
-        if let initialURL { webView.load(URLRequest(url: initialURL)) }
+        if let initialURL {
+            let request: URLRequest
+            if initialURL.host == "127.0.0.1" {
+                request = URLRequest(url: initialURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 10)
+            } else {
+                request = URLRequest(url: initialURL)
+            }
+            webView.load(request)
+        }
     }
 
     init(session: BrowserSession, popupConfiguration: WKWebViewConfiguration) {
@@ -133,6 +142,12 @@ final class BrowserTabAdapter: NSObject, WKWebExtensionTab, WKNavigationDelegate
         webView.load(request)
     }
 
+    func loadHTMLString(_ html: String, baseURL: URL?) {
+        loadError = nil
+        session?.selectedText = ""
+        webView.loadHTMLString(html, baseURL: baseURL)
+    }
+
     func stopOrReload() {
         if webView.isLoading { webView.stopLoading() } else { webView.reload() }
     }
@@ -176,6 +191,13 @@ final class BrowserTabAdapter: NSObject, WKWebExtensionTab, WKNavigationDelegate
         let nsError = error as NSError
         guard !(nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled) else { return }
         loadError = error.localizedDescription
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        webProcessTerminatedCount &+= 1
+        if webView.url != nil {
+            webView.reload()
+        }
     }
 
     // MARK: WKUIDelegate
@@ -320,6 +342,11 @@ final class BrowserSession {
         } else {
             openTab(url: url, activate: true)
         }
+    }
+
+    func loadHTMLString(_ html: String, baseURL: URL?) {
+        let targetTab = activeTab ?? openTab(url: nil, activate: true)
+        targetTab.loadHTMLString(html, baseURL: baseURL)
     }
 
     @discardableResult

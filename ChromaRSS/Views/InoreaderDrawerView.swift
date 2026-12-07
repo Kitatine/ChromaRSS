@@ -1066,6 +1066,7 @@ struct InoreaderDrawerView: View {
     private func selectAndClose(_ item: WorkspaceSidebarItem) {
         expandedActionFeedURL = nil
         selection = item
+        onSelectTab("stream")
         withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
             isPresented = false
         }

@@ -1,6 +1,9 @@
 import Foundation
 import Network
 import os
+#if os(iOS)
+import UIKit
+#endif
 import ChromaRSSCore
 
 struct ReaderPageStore: Sendable {
@@ -16,7 +19,32 @@ final class LocalReaderServer {
 
     private var listener: NWListener?
     private(set) var port: UInt16 = 0
+    private var startTask: Task<UInt16, Error>?
     nonisolated private let store = OSAllocatedUnfairLock(initialState: ReaderPageStore())
+
+    private init() {
+        #if os(iOS)
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.listener?.state != .ready {
+                    self.restart()
+                }
+            }
+        }
+        #endif
+    }
+
+    func restart() {
+        listener?.cancel()
+        listener = nil
+        port = 0
+        startTask = nil
+    }
 
     func publish(html: String, slug: String) async throws -> URL {
         let port = try await ensureStarted()
@@ -42,79 +70,200 @@ final class LocalReaderServer {
         if port != 0, let listener, listener.state == .ready {
             return port
         }
-        listener?.cancel()
-
-        let params = NWParameters.tcp
-        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
-        let newListener = try NWListener(using: params)
-        let storeRef = self.store
-
-        newListener.newConnectionHandler = { conn in
-            Self.handleConnection(conn, store: storeRef)
+        if let startTask {
+            return try await startTask.value
         }
 
-        let boundPort: UInt16 = try await withCheckedThrowingContinuation { cont in
-            let done = OSAllocatedUnfairLock(initialState: false)
-            newListener.stateUpdateHandler = { state in
-                switch state {
-                case .ready:
-                    let shouldResume = done.withLock { flag -> Bool in
-                        if flag { return false }
-                        flag = true
-                        return true
-                    }
-                    if shouldResume {
-                        cont.resume(returning: newListener.port?.rawValue ?? 0)
-                    }
-                case .failed(let error):
-                    let shouldResume = done.withLock { flag -> Bool in
-                        if flag { return false }
-                        flag = true
-                        return true
-                    }
-                    if shouldResume {
-                        cont.resume(throwing: error)
-                    }
-                default:
-                    break
-                }
+        let task = Task<UInt16, Error> { @MainActor [weak self] in
+            guard let self else { throw URLError(.cancelled) }
+            self.listener?.cancel()
+            self.listener = nil
+            self.port = 0
+
+            let params = NWParameters.tcp
+            params.allowLocalEndpointReuse = true
+            params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
+            let newListener = try NWListener(using: params)
+            let storeRef = self.store
+
+            newListener.newConnectionHandler = { conn in
+                Self.handleConnection(conn, store: storeRef)
             }
-            newListener.start(queue: .global(qos: .userInitiated))
+
+            let boundPort: UInt16 = try await withCheckedThrowingContinuation { cont in
+                let done = OSAllocatedUnfairLock(initialState: false)
+                let resumeOnce: @Sendable (Result<UInt16, Error>) -> Void = { result in
+                    let shouldResume = done.withLock { flag -> Bool in
+                        if flag { return false }
+                        flag = true
+                        return true
+                    }
+                    guard shouldResume else { return }
+                    switch result {
+                    case .success(let value): cont.resume(returning: value)
+                    case .failure(let error): cont.resume(throwing: error)
+                    }
+                }
+
+                newListener.stateUpdateHandler = { [weak self] state in
+                    switch state {
+                    case .ready:
+                        let readyPort = newListener.port?.rawValue ?? 0
+                        if readyPort > 0 {
+                            resumeOnce(.success(readyPort))
+                        } else {
+                            resumeOnce(.failure(URLError(.cannotFindHost)))
+                        }
+                    case .failed(let error):
+                        resumeOnce(.failure(error))
+                        Task { @MainActor [weak self] in
+                            guard let self, self.listener === newListener else { return }
+                            self.listener?.cancel()
+                            self.listener = nil
+                            self.port = 0
+                        }
+                    case .cancelled:
+                        resumeOnce(.failure(URLError(.cancelled)))
+                        Task { @MainActor [weak self] in
+                            guard let self, self.listener === newListener else { return }
+                            self.listener = nil
+                            self.port = 0
+                        }
+                    default:
+                        break
+                    }
+                }
+
+                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 4.0) {
+                    let timedOut = done.withLock { flag -> Bool in
+                        if flag { return false }
+                        flag = true
+                        return true
+                    }
+                    if timedOut {
+                        newListener.cancel()
+                        cont.resume(throwing: URLError(.timedOut))
+                    }
+                }
+
+                newListener.start(queue: .global(qos: .userInitiated))
+            }
+
+            self.listener = newListener
+            self.port = boundPort
+            return boundPort
         }
 
-        self.listener = newListener
-        self.port = boundPort
-        return boundPort
+        startTask = task
+        do {
+            let bound = try await task.value
+            startTask = nil
+            return bound
+        } catch {
+            startTask = nil
+            throw error
+        }
     }
 
     nonisolated private static func handleConnection(_ conn: NWConnection, store: OSAllocatedUnfairLock<ReaderPageStore>) {
         conn.start(queue: .global(qos: .userInitiated))
-        conn.receive(minimumIncompleteLength: 1, maximumLength: 16_384) { data, _, _, _ in
-            guard let data, !data.isEmpty,
-                  let req = String(data: data, encoding: .utf8),
-                  !req.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        let accumulator = HeaderAccumulator()
+        receiveRequestLoop(conn: conn, accumulator: accumulator, store: store)
+    }
+
+    nonisolated private static func receiveRequestLoop(
+        conn: NWConnection,
+        accumulator: HeaderAccumulator,
+        store: OSAllocatedUnfairLock<ReaderPageStore>
+    ) {
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 16_384) { data, _, isComplete, error in
+            if error != nil {
                 conn.cancel()
                 return
             }
-            let firstLine = req.split(separator: "\r\n").first ?? ""
-            let rawTarget = firstLine.split(separator: " ").dropFirst().first.map(String.init) ?? "/"
-            let cleanPath = rawTarget.split(separator: "?").first.map(String.init) ?? rawTarget
 
-            var bodyData: Data?
-            if cleanPath.hasPrefix("/reader/") {
-                let slug = String(cleanPath.dropFirst("/reader/".count))
-                bodyData = store.withLock { $0.pages[slug] }
+            if let data, !data.isEmpty {
+                switch accumulator.append(data) {
+                case .needMore:
+                    if !isComplete {
+                        receiveRequestLoop(conn: conn, accumulator: accumulator, store: store)
+                        return
+                    }
+                case .ready(let requestString):
+                    sendResponse(for: requestString, on: conn, store: store)
+                    return
+                case .tooLarge:
+                    conn.cancel()
+                    return
+                }
+            } else if !isComplete {
+                receiveRequestLoop(conn: conn, accumulator: accumulator, store: store)
+                return
             }
 
-            let body = bodyData ?? Data("<!doctype html><html><body><p>Article not found.</p></body></html>".utf8)
-            let status = bodyData != nil ? "200 OK" : "404 Not Found"
-            let header = "HTTP/1.1 \(status)\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
-            var response = Data(header.utf8)
-            response.append(body)
-            conn.send(content: response, completion: .contentProcessed { _ in
+            if let fallbackReq = accumulator.currentString(),
+               !fallbackReq.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                sendResponse(for: fallbackReq, on: conn, store: store)
+            } else {
                 conn.cancel()
-            })
+            }
         }
+    }
+
+    nonisolated private static func sendResponse(
+        for req: String,
+        on conn: NWConnection,
+        store: OSAllocatedUnfairLock<ReaderPageStore>
+    ) {
+        let firstLine = req.split(separator: "\r\n").first ?? ""
+        let rawTarget = firstLine.split(separator: " ").dropFirst().first.map(String.init) ?? "/"
+        let cleanPath = rawTarget.split(separator: "?").first.map(String.init) ?? rawTarget
+
+        var bodyData: Data?
+        if cleanPath.hasPrefix("/reader/") {
+            let slug = String(cleanPath.dropFirst("/reader/".count))
+            bodyData = store.withLock { $0.pages[slug] }
+        }
+
+        let body = bodyData ?? Data("<!doctype html><html><body><p>Article not found.</p></body></html>".utf8)
+        let status = bodyData != nil ? "200 OK" : "404 Not Found"
+        let header = "HTTP/1.1 \(status)\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+        var response = Data(header.utf8)
+        response.append(body)
+        conn.send(content: response, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.35) {
+                conn.cancel()
+            }
+        })
+    }
+}
+
+private final class HeaderAccumulator: @unchecked Sendable {
+    enum State {
+        case needMore
+        case ready(String)
+        case tooLarge
+    }
+
+    private static let maxBytes = 65_536
+    private static let separator = Data("\r\n\r\n".utf8)
+    private var buffer = Data()
+
+    func append(_ chunk: Data) -> State {
+        buffer.append(chunk)
+        if buffer.count > Self.maxBytes {
+            return .tooLarge
+        }
+        if let range = buffer.range(of: Self.separator) {
+            let headerData = buffer[..<range.upperBound]
+            return .ready(String(data: headerData, encoding: .utf8) ?? "")
+        }
+        return .needMore
+    }
+
+    func currentString() -> String? {
+        guard !buffer.isEmpty else { return nil }
+        return String(data: buffer, encoding: .utf8)
     }
 }
 
