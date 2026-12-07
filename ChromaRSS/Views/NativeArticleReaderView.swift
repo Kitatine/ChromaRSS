@@ -53,6 +53,7 @@ struct NativeArticleReaderView: View {
     @State private var lastRenderedHTML: String = ""
     @State private var loopbackRecoveryAttempts: Int = 0
     @State private var didDisappear = false
+    @State private var renderWatchdogTask: Task<Void, Never>?
 
     private var itemUniqueKey: String {
         if let article { return "article-\(article.uniqueKey)" }
@@ -158,6 +159,8 @@ struct NativeArticleReaderView: View {
         }
         .onDisappear {
             didDisappear = true
+            renderWatchdogTask?.cancel()
+            renderWatchdogTask = nil
             session?.end()
             session = nil
         }
@@ -185,11 +188,11 @@ struct NativeArticleReaderView: View {
     }
 
     private func readerWithRecoveryObservers<Content: View>(_ content: Content, activeTab: BrowserTabAdapter?) -> some View {
-        let errorValue = activeTab?.loadError
+        let errorRevision = activeTab?.loadErrorRevision ?? 0
         let crashCount = activeTab?.webProcessTerminatedCount ?? 0
         return content
-            .onChange(of: errorValue) { _, newError in
-                handleLoopbackLoadError(newError, tab: activeTab)
+            .onChange(of: errorRevision) { _, _ in
+                handleLoopbackLoadError(activeTab?.loadError, tab: activeTab)
             }
             .onChange(of: crashCount) { _, _ in
                 handleWebProcessTermination(tab: activeTab)
@@ -688,6 +691,8 @@ struct NativeArticleReaderView: View {
     }
 
     private func prepareReader() async {
+        renderWatchdogTask?.cancel()
+        renderWatchdogTask = nil
         hasTriggeredAutoTranslate = false
         isTranslationActive = false
         mode = .nativeReader
@@ -753,9 +758,32 @@ struct NativeArticleReaderView: View {
         }
         configureWebViewAppearance(session?.activeTab?.webView)
         syncWebViewBackForwardGestures(for: session?.activeTab)
+        scheduleRenderWatchdogIfNeeded()
 
         if shouldFetchFull {
             await fetchFullArticleAndReload(force: bookmark != nil && bookmarkCachedHTML.isEmpty, alreadyMarkedFetching: isFetchingFullText)
+        }
+    }
+
+    private func scheduleRenderWatchdogIfNeeded() {
+        renderWatchdogTask?.cancel()
+        let snapshotKey = itemUniqueKey
+        renderWatchdogTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(1800))
+            guard !Task.isCancelled,
+                  snapshotKey == itemUniqueKey,
+                  mode == .nativeReader,
+                  !lastRenderedHTML.isEmpty,
+                  let activeTab = session?.activeTab,
+                  !activeTab.isExtensionPage else {
+                return
+            }
+            if let textLength = try? await activeTab.webView.evaluateJavaScript(
+                "document.querySelector('main.chroma-reader')?.innerText?.trim().length || 0"
+            ) as? Int, textLength > 0, activeTab.loadError == nil {
+                return
+            }
+            activeTab.loadHTMLString(lastRenderedHTML, baseURL: itemResolvedURL)
         }
     }
 
