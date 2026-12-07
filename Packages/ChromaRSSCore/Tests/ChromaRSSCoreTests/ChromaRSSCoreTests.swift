@@ -1,5 +1,6 @@
 import XCTest
 import Compression
+import os
 @testable import ChromaRSSCore
 
 final class FeedParserTests: XCTestCase {
@@ -435,6 +436,36 @@ final class RSSHubResolverTests: XCTestCase {
         XCTAssertEqual(parsed.articles.first?.title, "swift-example")
     }
 
+    func testFetchRetriesOnNetworkConnectionLost() async throws {
+        MockRetryURLProtocol.reset(mode: .networkConnectionLostOnce)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockRetryURLProtocol.self]
+        let session = URLSession(configuration: config)
+
+        let parsed = try await FeedDiscovery.fetchFeed(
+            at: try XCTUnwrap(URL(string: "https://retry-lost.example/atom")),
+            session: session
+        )
+        XCTAssertEqual(parsed.title, "Recovered Feed")
+        XCTAssertEqual(parsed.articles.first?.title, "Recovered Entry")
+        XCTAssertEqual(MockRetryURLProtocol.attemptCount, 2)
+    }
+
+    func testFetchRetriesOnTransient503() async throws {
+        MockRetryURLProtocol.reset(mode: .server503Once)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockRetryURLProtocol.self]
+        let session = URLSession(configuration: config)
+
+        let parsed = try await FeedDiscovery.fetchFeed(
+            at: try XCTUnwrap(URL(string: "https://retry-503.example/rss")),
+            session: session
+        )
+        XCTAssertEqual(parsed.title, "Recovered Feed")
+        XCTAssertEqual(parsed.articles.first?.title, "Recovered Entry")
+        XCTAssertEqual(MockRetryURLProtocol.attemptCount, 2)
+    }
+
     func testSuggestedRSSHubRoute() throws {
         XCTAssertEqual(
             RSSHubResolver.suggestedRSSHubRoute(for: try XCTUnwrap(URL(string: "https://t.me/s/ruanyf_weekly"))),
@@ -519,6 +550,85 @@ private final class MockRSSHubURLProtocol: URLProtocol {
               <title>swift-example</title>
               <link>https://github.com/example/swift-example</link>
               <guid>swift-example</guid>
+            </item>
+          </channel>
+        </rss>
+        """
+        let response = HTTPURLResponse(
+            url: url,
+            statusCode: 200,
+            httpVersion: nil,
+            headerFields: ["Content-Type": "application/rss+xml; charset=utf-8"]
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(xml.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+private final class MockRetryURLProtocol: URLProtocol {
+    enum Mode: Sendable {
+        case networkConnectionLostOnce
+        case server503Once
+    }
+
+    private struct State: Sendable {
+        var mode: Mode = .networkConnectionLostOnce
+        var attempts: Int = 0
+    }
+
+    private static let state = OSAllocatedUnfairLock(initialState: State())
+
+    static var attemptCount: Int {
+        state.withLock { $0.attempts }
+    }
+
+    static func reset(mode: Mode) {
+        state.withLock {
+            $0.mode = mode
+            $0.attempts = 0
+        }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let snapshot = Self.state.withLock { s -> (Mode, Int) in
+            s.attempts += 1
+            return (s.mode, s.attempts)
+        }
+
+        if snapshot.1 == 1 {
+            switch snapshot.0 {
+            case .networkConnectionLostOnce:
+                client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+                return
+            case .server503Once:
+                let response = HTTPURLResponse(url: url, statusCode: 503, httpVersion: nil, headerFields: nil)!
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: Data("Service Unavailable".utf8))
+                client?.urlProtocolDidFinishLoading(self)
+                return
+            }
+        }
+
+        let xml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0">
+          <channel>
+            <title>Recovered Feed</title>
+            <link>https://recovered.example/</link>
+            <item>
+              <title>Recovered Entry</title>
+              <link>https://recovered.example/1</link>
+              <guid>recovered-1</guid>
             </item>
           </channel>
         </rss>

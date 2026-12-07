@@ -1,6 +1,7 @@
 import Foundation
 import SwiftData
 import Observation
+import os
 import ChromaRSSCore
 
 struct StarterFeedPreset: Identifiable, Sendable {
@@ -39,6 +40,8 @@ struct RSSHubRoutePreset: Identifiable, Sendable {
 @MainActor
 @Observable
 final class FeedSyncService {
+    private static let logger = Logger(subsystem: "com.kitawu.ChromaRSS", category: "FeedSync")
+
     var isRefreshing = false
     var lastError: String?
 
@@ -110,11 +113,17 @@ final class FeedSyncService {
         let feedByURL = Dictionary(uniqueKeysWithValues: feeds.map { ($0.feedURL, $0) })
         let urls = feeds.map(\.feedURL)
 
-        let results: [(String, ParsedFeed?)] = await withTaskGroup(of: (String, ParsedFeed?).self) { group in
+        let results: [(String, Result<ParsedFeed, Error>)] = await withTaskGroup(of: (String, Result<ParsedFeed, Error>).self) { group in
             for u in urls {
-                group.addTask { (u, try? await Self.fetch(u)) }
+                group.addTask {
+                    do {
+                        return (u, .success(try await Self.fetch(u)))
+                    } catch {
+                        return (u, .failure(error))
+                    }
+                }
             }
-            var collected: [(String, ParsedFeed?)] = []
+            var collected: [(String, Result<ParsedFeed, Error>)] = []
             collected.reserveCapacity(urls.count)
             for await item in group {
                 collected.append(item)
@@ -122,22 +131,35 @@ final class FeedSyncService {
             return collected
         }
 
-        var failures = 0
+        var failedFeeds: [(title: String, reason: String)] = []
         var dirty = false
-        for (url, parsed) in results {
-            guard let parsed else {
-                failures += 1
-                continue
-            }
-            if let feed = feedByURL[url] {
-                apply(parsed, to: feed, in: context)
-                dirty = true
+        for (url, result) in results {
+            let feed = feedByURL[url]
+            let feedLabel = feed?.title.nilIfEmpty ?? URL(string: url)?.host ?? url
+            switch result {
+            case .success(let parsed):
+                if let feed {
+                    apply(parsed, to: feed, in: context)
+                    dirty = true
+                }
+            case .failure(let error):
+                let reason = error.localizedDescription
+                Self.logger.error("Refresh failed for \(feedLabel, privacy: .public) (\(url, privacy: .public)): \(reason, privacy: .public)")
+                failedFeeds.append((title: feedLabel, reason: reason))
             }
         }
         if dirty {
             try? context.save()
         }
-        lastError = failures > 0 ? "\(failures) feed(s) failed to refresh." : nil
+        if failedFeeds.isEmpty {
+            lastError = nil
+        } else if failedFeeds.count == 1, let first = failedFeeds.first {
+            lastError = "Failed to refresh \(first.title): \(first.reason)"
+        } else {
+            let names = failedFeeds.prefix(2).map(\.title).joined(separator: ", ")
+            let suffix = failedFeeds.count > 2 ? ", …" : ""
+            lastError = "\(failedFeeds.count) feeds failed to refresh: \(names)\(suffix)"
+        }
     }
 
     func bootstrapFeedsIfNeeded(settings: AppSettings, allowStarterSeed: Bool = true, in context: ModelContext) async {

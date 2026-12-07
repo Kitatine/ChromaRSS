@@ -27,6 +27,23 @@ public enum FeedDiscovery {
     public static let userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.4 Safari/605.1.15"
     private static let botUserAgent = "ChromaRSS/1.0 (+https://github.com/Kitatine/ChromaRSS)"
 
+    /// Dedicated ephemeral session so feed refreshes avoid stale persisted `Alt-Svc` HTTP/3 caches.
+    public static let defaultSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.waitsForConnectivity = false
+        config.timeoutIntervalForRequest = 18
+        config.timeoutIntervalForResource = 30
+        return URLSession(configuration: config)
+    }()
+
+    private static let transientTransportErrorCodes: Set<URLError.Code> = [
+        .networkConnectionLost,
+        .timedOut,
+        .cannotConnectToHost,
+        .secureConnectionFailed,
+        .notConnectedToInternet
+    ]
+
     public static func normalizedURL(from input: String) -> URL? {
         let wrapperChars = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "<>\"'"))
         var s = input.trimmingCharacters(in: wrapperChars)
@@ -90,13 +107,38 @@ public enum FeedDiscovery {
     public static func fetch(
         url: URL,
         extraHeaders: [String: String] = [:],
-        session: URLSession = .shared
+        session: URLSession = FeedDiscovery.defaultSession
     ) async throws -> (Data, URLResponse) {
-        let retryCodes: Set<Int> = [403, 406, 429]
-        let (data, response) = try await performFetch(url: url, userAgent: userAgent, extraHeaders: extraHeaders, session: session)
+        let botRetryCodes: Set<Int> = [403, 406, 429]
+        let transientServerCodes: Set<Int> = [500, 502, 503, 504]
+
+        let (data, response) = try await executeWithTransportRetry(
+            url: url,
+            userAgent: userAgent,
+            extraHeaders: extraHeaders,
+            session: session
+        )
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            if retryCodes.contains(http.statusCode) {
-                let (retryData, retryResponse) = try await performFetch(url: url, userAgent: botUserAgent, extraHeaders: extraHeaders, session: session)
+            if botRetryCodes.contains(http.statusCode) {
+                let (retryData, retryResponse) = try await executeWithTransportRetry(
+                    url: url,
+                    userAgent: botUserAgent,
+                    extraHeaders: extraHeaders,
+                    session: session
+                )
+                if let retryHTTP = retryResponse as? HTTPURLResponse, !(200..<300).contains(retryHTTP.statusCode) {
+                    throw FeedDiscoveryError.httpStatus(retryHTTP.statusCode)
+                }
+                return (retryData, retryResponse)
+            }
+            if transientServerCodes.contains(http.statusCode) {
+                try? await Task.sleep(for: .milliseconds(350))
+                let (retryData, retryResponse) = try await executeWithTransportRetry(
+                    url: url,
+                    userAgent: userAgent,
+                    extraHeaders: extraHeaders,
+                    session: session
+                )
                 if let retryHTTP = retryResponse as? HTTPURLResponse, !(200..<300).contains(retryHTTP.statusCode) {
                     throw FeedDiscoveryError.httpStatus(retryHTTP.statusCode)
                 }
@@ -107,6 +149,28 @@ public enum FeedDiscovery {
         return (data, response)
     }
 
+    private static func executeWithTransportRetry(
+        url: URL,
+        userAgent: String,
+        extraHeaders: [String: String] = [:],
+        session: URLSession
+    ) async throws -> (Data, URLResponse) {
+        do {
+            return try await performFetch(url: url, userAgent: userAgent, extraHeaders: extraHeaders, session: session)
+        } catch let error as URLError where transientTransportErrorCodes.contains(error.code) {
+            if session === URLSession.shared || session === FeedDiscovery.defaultSession {
+                let config = URLSessionConfiguration.ephemeral
+                config.waitsForConnectivity = false
+                config.timeoutIntervalForRequest = 18
+                config.timeoutIntervalForResource = 30
+                let fallbackSession = URLSession(configuration: config)
+                defer { fallbackSession.finishTasksAndInvalidate() }
+                return try await performFetch(url: url, userAgent: userAgent, extraHeaders: extraHeaders, session: fallbackSession)
+            }
+            return try await performFetch(url: url, userAgent: userAgent, extraHeaders: extraHeaders, session: session)
+        }
+    }
+
     private static func performFetch(
         url: URL,
         userAgent: String,
@@ -115,6 +179,8 @@ public enum FeedDiscovery {
     ) async throws -> (Data, URLResponse) {
         var req = URLRequest(url: url)
         req.timeoutInterval = 18
+        req.assumesHTTP3Capable = false
+        req.cachePolicy = .reloadIgnoringLocalCacheData
         req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         req.setValue("application/rss+xml, application/atom+xml, application/feed+json, application/xml, text/xml, text/html;q=0.8, */*;q=0.5", forHTTPHeaderField: "Accept")
         for (header, value) in extraHeaders {
@@ -126,7 +192,7 @@ public enum FeedDiscovery {
     public static func fetchFeed(
         at url: URL,
         extraHeaders: [String: String] = [:],
-        session: URLSession = .shared
+        session: URLSession = FeedDiscovery.defaultSession
     ) async throws -> ParsedFeed {
         let (data, response) = try await fetch(url: url, extraHeaders: extraHeaders, session: session)
         return try FeedParser.parse(data: data, baseURL: response.url ?? url)
@@ -136,7 +202,7 @@ public enum FeedDiscovery {
         feedURLString: String,
         rssHubInstanceURL: String = RSSHubResolver.defaultInstanceURL,
         extraHeaders: [String: String] = [:],
-        session: URLSession = .shared
+        session: URLSession = FeedDiscovery.defaultSession
     ) async throws -> ParsedFeed {
         if RSSHubResolver.isRSSHubScheme(feedURLString) {
             return try await fetchRSSHubFeed(
@@ -156,7 +222,7 @@ public enum FeedDiscovery {
         feedURLString: String,
         rssHubInstanceURL: String,
         extraHeaders: [String: String] = [:],
-        session: URLSession = .shared
+        session: URLSession = FeedDiscovery.defaultSession
     ) async throws -> ParsedFeed {
         let candidates = RSSHubResolver.candidateFetchURLs(for: feedURLString, instanceBaseURL: rssHubInstanceURL)
         guard !candidates.isEmpty else {
@@ -176,7 +242,7 @@ public enum FeedDiscovery {
     public static func resolveFeed(
         from userInput: String,
         rssHubInstanceURL: String = RSSHubResolver.defaultInstanceURL,
-        session: URLSession = .shared
+        session: URLSession = FeedDiscovery.defaultSession
     ) async throws -> (feedURL: URL, parsedFeed: ParsedFeed) {
         if RSSHubResolver.isRSSHubScheme(userInput) {
             guard let canonical = RSSHubResolver.canonicalRSSHubURL(from: userInput),
