@@ -29,6 +29,7 @@ struct NativeArticleReaderView: View {
     @State private var hasTriggeredAutoTranslate = false
     @State private var isTranslationActive = false
     @State private var statusBanner: String?
+    @State private var showSiteLogin = false
 
     private var readerBackgroundColor: Color {
         switch settings.readerTheme {
@@ -123,6 +124,13 @@ struct NativeArticleReaderView: View {
         }
         .onChange(of: settings.accentStyle) { _, newAccent in
             applyLiveStyleJS("document.documentElement.style.setProperty('--accent', '\(NativeReaderHTMLBuilder.cssHex(newAccent))');")
+        }
+        .sheet(isPresented: $showSiteLogin) {
+            if let url = article.resolvedURL {
+                SiteLoginSheet(siteURL: url, siteTitle: article.feed?.title ?? url.host ?? "Site") {
+                    Task { await fetchFullArticleAndReload(force: true) }
+                }
+            }
         }
     }
 
@@ -286,6 +294,11 @@ struct NativeArticleReaderView: View {
             }
 
             if let url = article.resolvedURL {
+                Button {
+                    showSiteLogin = true
+                } label: {
+                    Label("Sign In for Full Article…", systemImage: "person.badge.key.fill")
+                }
                 ShareLink(item: url, subject: Text(article.title)) {
                     Label("Share Article", systemImage: "square.and.arrow.up")
                 }
@@ -366,7 +379,13 @@ struct NativeArticleReaderView: View {
                 fontScale: settings.readerFontScale
             )
             if let existingSlug = readerURL?.lastPathComponent, mode == .nativeReader {
-                let banner = extracted.engine == "defuddle" ? "Full article · Defuddle" : "Loaded full article"
+                let banner: String
+                switch extracted.engine {
+                case "defuddle-auth": banner = "Full article · Signed-in Defuddle"
+                case "fallback-auth": banner = "Full article · Signed-in Session"
+                case "defuddle": banner = "Full article · Defuddle"
+                default: banner = "Loaded full article"
+                }
                 await publishAndShowHTML(updatedHTML, slug: existingSlug, tab: session?.activeTab, banner: banner)
             }
         }

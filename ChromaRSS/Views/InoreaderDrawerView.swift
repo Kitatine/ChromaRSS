@@ -234,6 +234,12 @@ struct InoreaderDrawerView: View {
                 }
             }
             hasExpandedActions.wrappedValue = (expandedActionFeedURL != nil)
+            if let propQuery = AppSettings.launchValue("--sim-open-feed-properties"),
+               let match = feeds.first(where: {
+                   $0.title.localizedCaseInsensitiveContains(propQuery) || $0.feedURL.localizedCaseInsensitiveContains(propQuery)
+               }) {
+                propertiesFeed = match
+            }
         }
         .onChange(of: expandedActionFeedURL) { _, newValue in
             hasExpandedActions.wrappedValue = (newValue != nil)
