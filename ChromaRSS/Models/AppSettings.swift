@@ -23,6 +23,7 @@ final class AppSettings {
         static let mcpBridgeEnabled = "mcpBridgeEnabled"
         static let mcpBridgePort = "mcpBridgePort"
         static let mcpAuthToken = "mcpAuthToken"
+        static let readingProgressRetention = "readingProgressRetentionSeconds"
     }
 
     var defaultOpenInExtensionBrowser: Bool {
@@ -70,6 +71,9 @@ final class AppSettings {
     var mcpAuthToken: String {
         didSet { UserDefaults.standard.set(mcpAuthToken, forKey: Key.mcpAuthToken) }
     }
+    var readingProgressRetention: ReadingProgressRetention {
+        didSet { UserDefaults.standard.set(readingProgressRetention.rawValue, forKey: Key.readingProgressRetention) }
+    }
 
     init() {
         #if os(macOS)
@@ -93,7 +97,8 @@ final class AppSettings {
             Key.readerFontScale: 1.0,
             Key.rssHubInstanceURL: RSSHubResolver.defaultInstanceURL,
             Key.mcpBridgeEnabled: defaultMCPEnabled,
-            Key.mcpBridgePort: 41937
+            Key.mcpBridgePort: 41937,
+            Key.readingProgressRetention: ReadingProgressRetention.defaultRetention.rawValue
         ])
         defaultOpenInExtensionBrowser = d.bool(forKey: Key.openInExtension)
         autoGrantExtensionPermissions = d.bool(forKey: Key.autoGrant)
@@ -132,6 +137,10 @@ final class AppSettings {
             mcpAuthToken = freshToken
             d.set(freshToken, forKey: Key.mcpAuthToken)
         }
+        let savedRetention = d.object(forKey: Key.readingProgressRetention) != nil
+            ? d.integer(forKey: Key.readingProgressRetention)
+            : ReadingProgressRetention.defaultRetention.rawValue
+        readingProgressRetention = ReadingProgressRetention(rawValue: savedRetention) ?? ReadingProgressRetention.defaultRetention
 
         let args = CommandLine.arguments
         if let raw = Self.launchValue("--sim-surface", in: args), let override = SurfaceStyle(rawValue: raw) {
