@@ -31,9 +31,19 @@ struct ExtensionBrowserView: View {
         .onAppear {
             guard session == nil else { return }
             if let existingSession {
+                existingSession.onSaveSnippetAction = {
+                    Task { @MainActor in
+                        await presentSnippetBookmarkDraft(from: existingSession)
+                    }
+                }
                 session = existingSession
             } else {
                 let s = BrowserSession(manager: manager)
+                s.onSaveSnippetAction = {
+                    Task { @MainActor in
+                        await presentSnippetBookmarkDraft(from: s)
+                    }
+                }
                 session = s
                 s.start(initialURL: target.url)
             }
@@ -339,25 +349,7 @@ struct ExtensionBrowserView: View {
                 }
                 Button {
                     Task {
-                        var selected = session.selectedText
-                        if let webView = tab?.webView,
-                           let raw = try? await webView.evaluateJavaScript("window.getSelection()?.toString()?.trim() || ''") as? String {
-                            let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !cleaned.isEmpty { selected = cleaned }
-                        }
-                        let currentURL = tab?.url ?? target.url
-                        let currentTitle = tab?.title.nilIfEmpty ?? target.title
-                        let capturedHTML = await captureReadableHTML(tab: tab, url: currentURL, fallback: target.article?.contentHTML ?? target.article?.summary)
-                        bookmarkDraft = BookmarkDraft(
-                            url: currentURL.absoluteString,
-                            title: currentTitle,
-                            sourceName: target.article?.feed?.title ?? currentURL.host,
-                            snippetText: selected,
-                            imageURL: target.article?.imageURL,
-                            cachedContentHTML: capturedHTML,
-                            isSnippetMode: true,
-                            linkedArticle: target.article
-                        )
+                        await presentSnippetBookmarkDraft(from: session)
                     }
                 } label: {
                     Label("Save Selected Snippet…", systemImage: "text.quote")
@@ -502,6 +494,33 @@ struct ExtensionBrowserView: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showSummary = false } } }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    private func presentSnippetBookmarkDraft(from session: BrowserSession) async {
+        let tab = session.activeTab
+        var selected = session.selectedText
+        if let webView = tab?.webView,
+           let raw = try? await webView.evaluateJavaScript("window.getSelection()?.toString()?.trim() || ''") as? String {
+            let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleaned.isEmpty { selected = cleaned }
+        }
+        let currentURL = tab?.url ?? target.url
+        let currentTitle = tab?.title.nilIfEmpty ?? target.title
+        let capturedHTML = await captureReadableHTML(
+            tab: tab,
+            url: currentURL,
+            fallback: target.article?.contentHTML ?? target.article?.summary
+        )
+        bookmarkDraft = BookmarkDraft(
+            url: currentURL.absoluteString,
+            title: currentTitle,
+            sourceName: target.article?.feed?.title ?? currentURL.host,
+            snippetText: selected,
+            imageURL: target.article?.imageURL,
+            cachedContentHTML: capturedHTML,
+            isSnippetMode: true,
+            linkedArticle: target.article
+        )
     }
 
     private func captureReadableHTML(tab: BrowserTabAdapter?, url: URL, fallback: String?) async -> String? {
