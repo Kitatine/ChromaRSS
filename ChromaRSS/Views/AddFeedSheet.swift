@@ -33,19 +33,21 @@ struct AddFeedSheet: View {
     }
 
     var body: some View {
+        let subscribedURLs = Set(existingFeeds.map(\.feedURL))
         NavigationStack {
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: ChromaSpacing.l) {
+                    LazyVStack(alignment: .leading, spacing: ChromaSpacing.l) {
                         subscribeCard
                         feedbackBanners
                             .id("feedbackBanners")
-                        rssHubQuickRoutesCard
+                        rssHubQuickRoutesCard(subscribedURLs: subscribedURLs)
                             .id("rssHubQuickRoutes")
-                        starterFeedsCard
+                        starterFeedsCard(subscribedURLs: subscribedURLs)
                     }
                     .padding(ChromaSpacing.m)
                 }
+                .scrollDismissesKeyboard(.interactively)
                 .chromaCanvasBackground()
                 .navigationTitle("Add Feed")
                 .chromaInlineTitle()
@@ -61,7 +63,7 @@ struct AddFeedSheet: View {
                         isURLFocused = false
                     } else if let autoRoute = AppSettings.launchValue("--sim-auto-subscribe-rsshub") {
                         isURLFocused = false
-                        if !existingFeeds.contains(where: { $0.feedURL == autoRoute }) {
+                        if !subscribedURLs.contains(autoRoute) {
                             let folder = RSSHubRoutePreset.all.first(where: { $0.route == autoRoute })?.folder ?? "Tech"
                             subscribePresetURL(autoRoute, folderName: folder)
                         }
@@ -70,7 +72,11 @@ struct AddFeedSheet: View {
                             proxy.scrollTo("feedbackBanners", anchor: .top)
                         }
                     } else {
-                        isURLFocused = true
+                        #if os(macOS)
+                        Task { @MainActor in
+                            isURLFocused = true
+                        }
+                        #endif
                     }
                 }
             }
@@ -245,7 +251,7 @@ struct AddFeedSheet: View {
         }
     }
 
-    private var starterFeedsCard: some View {
+    private func starterFeedsCard(subscribedURLs: Set<String>) -> some View {
         VStack(alignment: .leading, spacing: ChromaSpacing.s) {
             HStack {
                 Text("Popular & Bilingual Feeds")
@@ -262,7 +268,7 @@ struct AddFeedSheet: View {
 
             VStack(spacing: 0) {
                 ForEach(Array(StarterFeedPreset.all.enumerated()), id: \.element.id) { index, preset in
-                    let isSubscribed = existingFeeds.contains { $0.feedURL == preset.url }
+                    let isSubscribed = subscribedURLs.contains(preset.url)
                     HStack(spacing: ChromaSpacing.s) {
                         FeedAvatarView(title: preset.title, siteURL: preset.url, feedURL: preset.url, iconURL: nil, size: 32)
                         VStack(alignment: .leading, spacing: 2) {
@@ -316,7 +322,7 @@ struct AddFeedSheet: View {
         .chromaCardSurface(theme: theme, cornerRadius: ChromaRadius.l)
     }
 
-    private var rssHubQuickRoutesCard: some View {
+    private func rssHubQuickRoutesCard(subscribedURLs: Set<String>) -> some View {
         let host = RSSHubResolver.normalizedBaseURL(settings.rssHubInstanceURL)?.host ?? "rsshub.rssforever.com"
         return VStack(alignment: .leading, spacing: ChromaSpacing.s) {
             HStack {
@@ -337,7 +343,7 @@ struct AddFeedSheet: View {
 
             VStack(spacing: 0) {
                 ForEach(Array(RSSHubRoutePreset.all.enumerated()), id: \.element.id) { index, preset in
-                    let isSubscribed = existingFeeds.contains { $0.feedURL == preset.route }
+                    let isSubscribed = subscribedURLs.contains(preset.route)
                     HStack(spacing: ChromaSpacing.s) {
                         FeedAvatarView(title: preset.title, siteURL: nil, feedURL: preset.route, iconURL: nil, size: 32)
                         VStack(alignment: .leading, spacing: 2) {
@@ -452,6 +458,38 @@ struct AddFeedSheet: View {
             }
             isWorking = false
         }
+    }
+}
+
+/// Owns its own sheet presentation state so tapping `+` never triggers a body re-evaluation
+/// across heavy feed streams or sidebar stat views.
+struct AddFeedSheetButton<Label: View>: View {
+    var onSubscribed: ((Feed) -> Void)? = nil
+    @ViewBuilder var label: () -> Label
+
+    @State private var isPresented = false
+
+    var body: some View {
+        Button {
+            isPresented = true
+        } label: {
+            label()
+        }
+        .sheet(isPresented: $isPresented) {
+            AddFeedSheet(onSubscribed: onSubscribed)
+        }
+    }
+}
+
+struct AddFeedToolbarButton: View {
+    var onSubscribed: ((Feed) -> Void)? = nil
+
+    var body: some View {
+        AddFeedSheetButton(onSubscribed: onSubscribed) {
+            Label("Add Feed", systemImage: "plus")
+                .labelStyle(.iconOnly)
+        }
+        .accessibilityLabel("Add Feed")
     }
 }
 
