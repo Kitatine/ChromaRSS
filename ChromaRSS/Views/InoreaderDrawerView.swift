@@ -504,9 +504,7 @@ struct InoreaderDrawerView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("New Feed Group")
 
-            Button {
-                showAddFeed = true
-            } label: {
+            AddFeedSheetButton {
                 Image(systemName: "plus")
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(accent.color)

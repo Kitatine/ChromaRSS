@@ -290,8 +290,7 @@ struct ArticleListView: View {
             }
             ToolbarItemGroup(placement: .chromaTrailing) {
                 heatmapToolbarButton
-                Button("Add Feed", systemImage: "plus") { showAddFeed = true }
-                    .labelStyle(.iconOnly)
+                AddFeedToolbarButton()
                 AppearanceMenuButton()
                 Menu {
                     Button { showAddFeed = true } label: {

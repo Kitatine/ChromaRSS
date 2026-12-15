@@ -52,12 +52,7 @@ struct InoreaderWorkspaceView: View {
         }
         .sheet(isPresented: $showAddFeed) {
             AddFeedSheet { feed in
-                let folder = FeedGrouping.folderName(for: feed)
-                collapsedFolders.remove(folder)
-                selection = .feed(feed.feedURL)
-                if selectedArticle == nil {
-                    selectedArticle = feed.articles.sorted(by: { $0.sortDate > $1.sortDate }).first
-                }
+                handleSubscribedFeed(feed)
             }
         }
         .sheet(item: $manageGroupTarget) { ManageGroupSheet(target: $0) }
@@ -87,6 +82,15 @@ struct InoreaderWorkspaceView: View {
                     ?? allArticles.first(where: { !$0.isRead })
                     ?? allArticles.first
             }
+        }
+    }
+
+    private func handleSubscribedFeed(_ feed: Feed) {
+        let folder = FeedGrouping.folderName(for: feed)
+        collapsedFolders.remove(folder)
+        selection = .feed(feed.feedURL)
+        if selectedArticle == nil {
+            selectedArticle = feed.articles.sorted(by: { $0.sortDate > $1.sortDate }).first
         }
     }
 
@@ -352,8 +356,9 @@ struct InoreaderWorkspaceView: View {
                 ProfileSwitcherButton()
             }
             ToolbarItem(placement: .chromaTrailing) {
-                Button("Add Feed", systemImage: "plus") { showAddFeed = true }
-                    .labelStyle(.iconOnly)
+                AddFeedToolbarButton { feed in
+                    handleSubscribedFeed(feed)
+                }
             }
         }
         .safeAreaInset(edge: .bottom) {
