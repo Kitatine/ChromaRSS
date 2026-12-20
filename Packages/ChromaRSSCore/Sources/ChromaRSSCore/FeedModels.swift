@@ -72,13 +72,11 @@ public enum HTMLTextExtractor {
 
     /// Strips tags/scripts/styles, decodes entities and collapses whitespace.
     public static func plainText(from html: String, maxLength: Int = 280, preserveParagraphs: Bool = false) -> String {
-        // Bound full-HTML regex scanning when we only need a short excerpt.
-        let boundedInput: String
-        if !preserveParagraphs && maxLength > 0 && html.utf8.count > 4000 {
-            boundedInput = String(html.prefix(4000))
-        } else {
-            boundedInput = html
+        if !preserveParagraphs && maxLength > 0 {
+            return fastPlainExcerpt(from: html, maxLength: maxLength)
         }
+
+        let boundedInput = html
 
         if !boundedInput.contains("<") && !boundedInput.contains("&") {
             let collapsed = preserveParagraphs ? boundedInput : replace(boundedInput, regex: whitespaceRegex, with: " ")
@@ -108,6 +106,226 @@ public enum HTMLTextExtractor {
             s = String(s.prefix(maxLength)).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
         }
         return s
+    }
+
+    /// Single-pass scanner that avoids regex allocations and stops as soon as `maxLength + 1` characters are emitted.
+    private static func fastPlainExcerpt(from html: String, maxLength: Int) -> String {
+        let bytes = Array(html.utf8)
+        let count = bytes.count
+        guard count > 0 else { return "" }
+
+        var output = String()
+        output.reserveCapacity(min(maxLength + 4, count))
+        var emittedCount = 0
+        var pendingSpace = false
+        var truncated = false
+        var i = 0
+
+        func appendChar(_ ch: Character) {
+            if ch.isWhitespace {
+                if emittedCount > 0 { pendingSpace = true }
+                return
+            }
+            if pendingSpace {
+                if emittedCount >= maxLength {
+                    truncated = true
+                    return
+                }
+                output.append(" ")
+                emittedCount += 1
+                pendingSpace = false
+            }
+            if emittedCount >= maxLength {
+                truncated = true
+                return
+            }
+            output.append(ch)
+            emittedCount += 1
+        }
+
+        func appendDecodedEntity(_ text: String) {
+            for ch in text {
+                appendChar(ch)
+                if truncated { return }
+            }
+        }
+
+        while i < count && !truncated {
+            let b = bytes[i]
+            if b == 0x3C /* '<' */ {
+                // Check for <script or <style (case-insensitive)
+                if let closingTag = skipBlockTagName(bytes: bytes, from: i + 1) {
+                    if let endIdx = findClosingTag(bytes: bytes, tag: closingTag, from: i + 1) {
+                        i = endIdx
+                    } else {
+                        i = count
+                    }
+                    if emittedCount > 0 { pendingSpace = true }
+                    continue
+                }
+                // Check for HTML comment <!-- ... -->
+                if i + 3 < count && bytes[i + 1] == 0x21 && bytes[i + 2] == 0x2D && bytes[i + 3] == 0x2D {
+                    var j = i + 4
+                    var found = false
+                    while j + 2 < count {
+                        if bytes[j] == 0x2D && bytes[j + 1] == 0x2D && bytes[j + 2] == 0x3E {
+                            i = j + 3
+                            found = true
+                            break
+                        }
+                        j += 1
+                    }
+                    if !found { i = count }
+                    if emittedCount > 0 { pendingSpace = true }
+                    continue
+                }
+                // Skip generic tag until '>'
+                var j = i + 1
+                while j < count && bytes[j] != 0x3E /* '>' */ {
+                    j += 1
+                }
+                i = (j < count) ? (j + 1) : count
+                if emittedCount > 0 { pendingSpace = true }
+                continue
+            }
+
+            if b == 0x26 /* '&' */ {
+                var j = i + 1
+                let limit = min(count, i + 12)
+                var foundSemi = false
+                while j < limit {
+                    let c = bytes[j]
+                    if c == 0x3B /* ';' */ {
+                        foundSemi = true
+                        break
+                    }
+                    if c == 0x20 || c == 0x3C || c == 0x26 {
+                        break
+                    }
+                    j += 1
+                }
+                if foundSemi, let decoded = decodeSingleEntity(bytes: bytes, start: i + 1, end: j) {
+                    appendDecodedEntity(decoded)
+                    i = j + 1
+                    continue
+                }
+            }
+
+            // Fast ASCII path
+            if b < 0x80 {
+                if b == 0x20 || b == 0x0A || b == 0x0D || b == 0x09 || b == 0x0C || b == 0x0B {
+                    if emittedCount > 0 { pendingSpace = true }
+                } else {
+                    appendChar(Character(UnicodeScalar(b)))
+                }
+                i += 1
+            } else {
+                // Multi-byte UTF-8 sequence
+                let seqLen: Int
+                if b & 0xE0 == 0xC0 { seqLen = 2 }
+                else if b & 0xF0 == 0xE0 { seqLen = 3 }
+                else if b & 0xF8 == 0xF0 { seqLen = 4 }
+                else { seqLen = 1 }
+                let end = min(count, i + seqLen)
+                if let str = String(bytes: bytes[i..<end], encoding: .utf8) {
+                    appendDecodedEntity(str)
+                }
+                i = end
+            }
+        }
+
+        if truncated {
+            while let last = output.last, last.isWhitespace {
+                output.removeLast()
+            }
+            output.append("…")
+        }
+        return output
+    }
+
+    private static func skipBlockTagName(bytes: [UInt8], from start: Int) -> [UInt8]? {
+        // Matches "script" or "style" followed by whitespace, '>', or '/'
+        let script: [UInt8] = [0x73, 0x63, 0x72, 0x69, 0x70, 0x74] // script
+        let style: [UInt8] = [0x73, 0x74, 0x79, 0x6C, 0x65]        // style
+        for candidate in [script, style] {
+            let end = start + candidate.count
+            guard end < bytes.count else { continue }
+            var matched = true
+            for k in 0..<candidate.count {
+                let c = bytes[start + k]
+                let lower = (c >= 0x41 && c <= 0x5A) ? (c + 32) : c
+                if lower != candidate[k] {
+                    matched = false
+                    break
+                }
+            }
+            if matched {
+                let next = bytes[end]
+                if next == 0x3E || next == 0x2F || next == 0x20 || next == 0x0A || next == 0x0D || next == 0x09 {
+                    return candidate
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func findClosingTag(bytes: [UInt8], tag: [UInt8], from start: Int) -> Int? {
+        let count = bytes.count
+        var i = start
+        while i + tag.count + 2 < count {
+            if bytes[i] == 0x3C /* '<' */ && bytes[i + 1] == 0x2F /* '/' */ {
+                var matched = true
+                for k in 0..<tag.count {
+                    let c = bytes[i + 2 + k]
+                    let lower = (c >= 0x41 && c <= 0x5A) ? (c + 32) : c
+                    if lower != tag[k] {
+                        matched = false
+                        break
+                    }
+                }
+                if matched {
+                    var j = i + 2 + tag.count
+                    while j < count && bytes[j] != 0x3E /* '>' */ {
+                        j += 1
+                    }
+                    return (j < count) ? (j + 1) : count
+                }
+            }
+            i += 1
+        }
+        return nil
+    }
+
+    private static func decodeSingleEntity(bytes: [UInt8], start: Int, end: Int) -> String? {
+        guard end > start else { return nil }
+        if bytes[start] == 0x23 /* '#' */ {
+            let isHex = (start + 1 < end) && (bytes[start + 1] == 0x78 || bytes[start + 1] == 0x58)
+            let digitsStart = isHex ? (start + 2) : (start + 1)
+            guard digitsStart < end,
+                  let digits = String(bytes: bytes[digitsStart..<end], encoding: .ascii),
+                  let val = UInt32(digits, radix: isHex ? 16 : 10),
+                  let scalar = Unicode.Scalar(val) else {
+                return nil
+            }
+            return String(Character(scalar))
+        }
+        guard let name = String(bytes: bytes[start..<end], encoding: .ascii) else { return nil }
+        switch name {
+        case "nbsp": return " "
+        case "amp": return "&"
+        case "lt": return "<"
+        case "gt": return ">"
+        case "quot": return "\""
+        case "apos": return "'"
+        case "rsquo": return "’"
+        case "lsquo": return "‘"
+        case "ldquo": return "“"
+        case "rdquo": return "”"
+        case "hellip": return "…"
+        case "mdash": return "—"
+        case "ndash": return "–"
+        default: return nil
+        }
     }
 
     public static func decodeEntities(_ input: String) -> String {
