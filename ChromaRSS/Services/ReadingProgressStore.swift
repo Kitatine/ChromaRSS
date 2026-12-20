@@ -139,12 +139,20 @@ final class ReadingProgressStore {
     }
 
     private func scheduleSaveToDisk() {
-        guard persistToDisk else { return }
+        guard persistToDisk, let storageURL else { return }
         pendingSaveTask?.cancel()
         pendingSaveTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(400))
-            guard !Task.isCancelled else { return }
-            self?.writeToDiskNow()
+            try? await Task.sleep(for: .milliseconds(1200))
+            guard !Task.isCancelled, let self else { return }
+            let snapshotCopy = self.snapshot
+            await Task.detached(priority: .utility) {
+                let encoder = JSONEncoder()
+                encoder.dateEncodingStrategy = .iso8601
+                guard let data = try? encoder.encode(snapshotCopy) else { return }
+                let dir = storageURL.deletingLastPathComponent()
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                try? data.write(to: storageURL, options: .atomic)
+            }.value
         }
     }
 

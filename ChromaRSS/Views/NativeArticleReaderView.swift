@@ -4,6 +4,11 @@ import WebKit
 import CryptoKit
 import ChromaRSSCore
 
+private final class ReaderScrollTracker {
+    var y: Double = 0
+    var ratio: Double = 0
+}
+
 enum ReaderDisplayMode: Hashable {
     case nativeReader
     case webPage
@@ -31,6 +36,7 @@ struct NativeArticleReaderView: View {
 
     @Environment(ExtensionManager.self) private var manager
     @Environment(AppSettings.self) private var settings
+    @Environment(ProfileManager.self) private var profileManager
     @Environment(\.modelContext) private var modelContext
     @Environment(\.chromaTheme) private var theme
     @Environment(\.chromaHeadlineDesign) private var headlineDesign
@@ -40,6 +46,11 @@ struct NativeArticleReaderView: View {
     @State private var session: BrowserSession?
     @State private var mode: ReaderDisplayMode = .nativeReader
     @State private var readerURL: URL?
+    @State private var originalArticleReaderURL: URL?
+    @State private var originalArticleHTML: String = ""
+    @State private var originalTabID: UUID?
+    @State private var activeExternalReaderURL: URL?
+    @State private var copiedLinkURL = false
     @State private var activeBodyHTML: String = ""
     @State private var isFetchingFullText = false
     @State private var hasTriggeredAutoTranslate = false
@@ -49,6 +60,10 @@ struct NativeArticleReaderView: View {
     @State private var bookmarkDraft: BookmarkDraft?
     @State private var editingBookmark: BookmarkItem?
     @State private var quickBookmarkedItem: BookmarkItem?
+    @State private var quickBookmarkBarItem: BookmarkItem?
+    @State private var quickBookmarkBarHeadline: String = "Saved to Bookmarks"
+    @State private var quickBookmarkSuggestedTags: [String] = []
+    @State private var quickBookmarkDismissTask: Task<Void, Never>?
     @State private var isSavedSnippetExpanded = true
     @State private var copiedSavedSnippet = false
     @State private var lastRenderedHTML: String = ""
@@ -56,8 +71,7 @@ struct NativeArticleReaderView: View {
     @State private var didDisappear = false
     @State private var renderWatchdogTask: Task<Void, Never>?
     @State private var hasRestoredScrollForCurrentLoad = false
-    @State private var lastScrollY: Double = 0
-    @State private var lastScrollRatio: Double = 0
+    @State private var scrollTracker = ReaderScrollTracker()
     @State private var hasShownResumeToast = false
 
     private var itemUniqueKey: String {
@@ -72,6 +86,33 @@ struct NativeArticleReaderView: View {
 
     private var itemResolvedURL: URL? {
         article?.resolvedURL ?? bookmark?.resolvedURL
+    }
+
+    private var isPopupTabActive: Bool {
+        guard let activeTab = session?.activeTab,
+              let originalTabID else { return false }
+        return activeTab.id != originalTabID && !activeTab.isExtensionPage
+    }
+
+    private var activeExternalWebURL: URL? {
+        guard let activeTab = session?.activeTab,
+              !activeTab.isExtensionPage,
+              let url = activeTab.effectiveURL,
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              url.host != "127.0.0.1" else {
+            return nil
+        }
+        return url
+    }
+
+    private var isViewingLinkedPage: Bool {
+        guard session?.activeTab?.isExtensionPage != true else { return false }
+        return isPopupTabActive || activeExternalReaderURL != nil || activeExternalWebURL != nil
+    }
+
+    private var currentDisplayedURL: URL? {
+        activeExternalWebURL ?? activeExternalReaderURL ?? itemResolvedURL
     }
 
     private var itemSourceTitle: String {
@@ -146,17 +187,34 @@ struct NativeArticleReaderView: View {
         .toolbar(isEmbedded ? .automatic : .hidden, for: .tabBar)
         #endif
         .toolbar {
-            ToolbarItemGroup(placement: .chromaTrailing) {
-                translatePillButton(tab: activeTab)
-                pluginMenuButton(tab: activeTab)
-
-                if itemResolvedURL != nil {
-                    modeToggleButton(tab: activeTab)
+            if #available(iOS 27.0, macOS 26.1, *) {
+                ToolbarItemGroup(placement: .chromaTrailing) {
+                    translatePillButton(tab: activeTab)
+                    pluginMenuButton(tab: activeTab)
                 }
+                .visibilityPriority(.automatic)
 
-                quickBookmarkButton(tab: activeTab)
+                ToolbarItemGroup(placement: .chromaTrailing) {
+                    if itemResolvedURL != nil {
+                        modeToggleButton(tab: activeTab)
+                    }
+                    quickBookmarkButton(tab: activeTab)
+                    moreOptionsMenu(tab: activeTab)
+                }
+                .visibilityPriority(.high)
+            } else {
+                ToolbarItemGroup(placement: .chromaTrailing) {
+                    translatePillButton(tab: activeTab)
+                    pluginMenuButton(tab: activeTab)
 
-                moreOptionsMenu(tab: activeTab)
+                    if itemResolvedURL != nil {
+                        modeToggleButton(tab: activeTab)
+                    }
+
+                    quickBookmarkButton(tab: activeTab)
+
+                    moreOptionsMenu(tab: activeTab)
+                }
             }
         }
         .task(id: itemUniqueKey) {
@@ -171,6 +229,8 @@ struct NativeArticleReaderView: View {
         .onDisappear {
             didDisappear = true
             persistCurrentScrollProgress(flush: true)
+            quickBookmarkDismissTask?.cancel()
+            quickBookmarkDismissTask = nil
             renderWatchdogTask?.cancel()
             renderWatchdogTask = nil
             session?.end()
@@ -193,6 +253,15 @@ struct NativeArticleReaderView: View {
                 syncWebViewBackForwardGestures(for: activeTab)
             }
             .onChange(of: activeTab?.canGoBack ?? false) { _, _ in
+                syncWebViewBackForwardGestures(for: activeTab)
+            }
+            .onChange(of: activeTab?.url) { _, _ in
+                syncWebViewBackForwardGestures(for: activeTab)
+            }
+            .onChange(of: activeTab?.pendingURL) { _, _ in
+                syncWebViewBackForwardGestures(for: activeTab)
+            }
+            .onChange(of: session?.tabs.count ?? 0) { _, _ in
                 syncWebViewBackForwardGestures(for: activeTab)
             }
             .onChange(of: activeTab?.id) { _, _ in
@@ -256,6 +325,64 @@ struct NativeArticleReaderView: View {
                     savedSnippetBanner(bookmark: bookmark, snippet: snippet)
                 }
 
+                if activeTab?.isExtensionPage == true, let readerURL {
+                    HStack(spacing: ChromaSpacing.s) {
+                        Image(systemName: "puzzlepiece.extension.fill")
+                            .foregroundStyle(accent.color)
+                        Text("Extension Page")
+                            .font(.caption.weight(.semibold))
+                        Spacer()
+                        Button("Back to Article") {
+                            returnToOriginalArticle()
+                        }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                    .padding(.horizontal, ChromaSpacing.m)
+                    .padding(.vertical, ChromaSpacing.xs)
+                    .background(.ultraThinMaterial)
+                    .overlay(alignment: .bottom) {
+                        Divider().opacity(0.45)
+                    }
+                    .accessibilityHidden(readerURL.absoluteString.isEmpty)
+                } else if mode == .webPage, let loadError = activeTab?.loadError, !loadError.isEmpty {
+                    HStack(spacing: ChromaSpacing.s) {
+                        Image(systemName: "wifi.exclamationmark")
+                            .foregroundStyle(ChromaPalette.coral)
+                        Text(loadError)
+                            .font(.caption)
+                            .lineLimit(1)
+                        Spacer()
+                        Button("Retry") {
+                            activeTab?.stopOrReload()
+                        }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        Button("Reader") {
+                            if let localURL = readerURL {
+                                mode = .nativeReader
+                                activeTab?.load(localURL)
+                            } else if !lastRenderedHTML.isEmpty {
+                                mode = .nativeReader
+                                activeTab?.loadHTMLString(lastRenderedHTML, baseURL: itemResolvedURL)
+                            }
+                        }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                    .padding(.horizontal, ChromaSpacing.m)
+                    .padding(.vertical, ChromaSpacing.xs)
+                    .background(.ultraThinMaterial)
+                    .overlay(alignment: .bottom) {
+                        Divider().opacity(0.45)
+                    }
+                } else if isViewingLinkedPage {
+                    linkedPageNavigationBar(tab: activeTab)
+                }
+
                 if let activeTab {
                     WebViewContainer(webView: activeTab.webView)
                         .ignoresSafeArea(edges: .bottom)
@@ -265,55 +392,7 @@ struct NativeArticleReaderView: View {
                 }
             }
 
-            if activeTab?.isExtensionPage == true, let readerURL {
-                HStack(spacing: ChromaSpacing.s) {
-                    Image(systemName: "puzzlepiece.extension.fill")
-                        .foregroundStyle(accent.color)
-                    Text("Extension Page")
-                        .font(.caption.weight(.semibold))
-                    Spacer()
-                    Button("Back to Article") {
-                        mode = .nativeReader
-                        activeTab?.load(readerURL)
-                    }
-                    .font(.caption.weight(.semibold))
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                }
-                .padding(.horizontal, ChromaSpacing.m)
-                .padding(.vertical, ChromaSpacing.xs)
-                .background(.ultraThinMaterial)
-            } else if mode == .webPage, let loadError = activeTab?.loadError, !loadError.isEmpty {
-                HStack(spacing: ChromaSpacing.s) {
-                    Image(systemName: "wifi.exclamationmark")
-                        .foregroundStyle(ChromaPalette.coral)
-                    Text(loadError)
-                        .font(.caption)
-                        .lineLimit(1)
-                    Spacer()
-                    Button("Retry") {
-                        activeTab?.stopOrReload()
-                    }
-                    .font(.caption.weight(.semibold))
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    Button("Reader") {
-                        if let localURL = readerURL {
-                            mode = .nativeReader
-                            activeTab?.load(localURL)
-                        } else if !lastRenderedHTML.isEmpty {
-                            mode = .nativeReader
-                            activeTab?.loadHTMLString(lastRenderedHTML, baseURL: itemResolvedURL)
-                        }
-                    }
-                    .font(.caption.weight(.semibold))
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                }
-                .padding(.horizontal, ChromaSpacing.m)
-                .padding(.vertical, ChromaSpacing.xs)
-                .background(.ultraThinMaterial)
-            } else if let statusBanner {
+            if let statusBanner, activeTab?.isExtensionPage != true {
                 Text(statusBanner)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.white)
@@ -347,9 +426,217 @@ struct NativeArticleReaderView: View {
                 .buttonStyle(.plain)
                 .padding(.bottom, ChromaSpacing.m)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else if let barBookmark = quickBookmarkBarItem {
+                QuickBookmarkTagBar(
+                    bookmark: barBookmark,
+                    headline: quickBookmarkBarHeadline,
+                    suggestedTags: quickBookmarkSuggestedTags,
+                    showRemoveButton: article != nil,
+                    onToggleTag: { tag in
+                        QuickBookmarkHelper.toggleTag(tag, on: barBookmark, in: modelContext)
+                        scheduleQuickBookmarkBarDismiss()
+                    },
+                    onEditMore: {
+                        dismissQuickBookmarkBar()
+                        editingBookmark = barBookmark
+                    },
+                    onRemove: {
+                        if let article {
+                            QuickBookmarkHelper.removePageBookmarks(for: article, in: modelContext)
+                        } else {
+                            modelContext.delete(barBookmark)
+                            try? modelContext.save()
+                        }
+                        quickBookmarkedItem = nil
+                        dismissQuickBookmarkBar()
+                        showStatus("Removed Bookmark")
+                    },
+                    onDismiss: {
+                        dismissQuickBookmarkBar()
+                    }
+                )
+                .frame(maxWidth: 520)
+                .padding(.horizontal, ChromaSpacing.m)
+                .padding(.bottom, ChromaSpacing.m)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
         .animation(.snappy(duration: 0.2), value: currentSelection.isEmpty)
+        .animation(.snappy(duration: 0.22), value: quickBookmarkBarItem?.id)
+    }
+
+    private func linkedPageNavigationBar(tab: BrowserTabAdapter?) -> some View {
+        let displayURL = currentDisplayedURL
+        let canStepBackInWebView = !isPopupTabActive && (tab?.canGoBack ?? false)
+
+        return HStack(spacing: ChromaSpacing.xs) {
+            if canStepBackInWebView {
+                Button {
+                    tab?.goBack()
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 28, height: 28)
+                        .background(theme.elevatedColor, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Previous Web Page")
+            }
+
+            Button {
+                returnToOriginalArticle()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.uturn.backward")
+                        .font(.caption2.weight(.bold))
+                    Text(canStepBackInWebView ? "Article" : "Back to Article")
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(accent.color, in: Capsule())
+                .fixedSize(horizontal: true, vertical: false)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Back to Feed Article")
+
+            if let displayURL {
+                Button {
+                    copyCurrentURL()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: displayURL.scheme?.lowercased() == "https" ? "lock.fill" : "link")
+                            .font(.caption2)
+                            .foregroundStyle(displayURL.scheme?.lowercased() == "https" ? ChromaPalette.emerald : .secondary)
+                        Text(displayURLSummary(displayURL))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(theme.elevatedColor, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Copy Link URL")
+            } else {
+                Spacer(minLength: 0)
+            }
+
+            if displayURL != nil {
+                Button {
+                    copyCurrentURL()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: copiedLinkURL ? "checkmark" : "doc.on.doc")
+                            .font(.caption2.weight(.bold))
+                        if copiedLinkURL {
+                            Text("Copied")
+                                .font(.caption2.weight(.semibold))
+                                .lineLimit(1)
+                        }
+                    }
+                    .foregroundStyle(copiedLinkURL ? ChromaPalette.emerald : .primary)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(
+                        copiedLinkURL ? ChromaPalette.emerald.opacity(0.14) : theme.elevatedColor,
+                        in: Capsule()
+                    )
+                    .fixedSize(horizontal: true, vertical: false)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Copy URL")
+            }
+        }
+        .padding(.horizontal, ChromaSpacing.s)
+        .padding(.vertical, ChromaSpacing.xs)
+        .background(.ultraThinMaterial)
+        .overlay(alignment: .bottom) {
+            Divider().opacity(0.45)
+        }
+    }
+
+    private func displayURLSummary(_ url: URL) -> String {
+        let host = (url.host ?? url.absoluteString).replacingOccurrences(of: "www.", with: "")
+        let path = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if path.isEmpty { return host }
+        return "\(host)/\(path)"
+    }
+
+    private func copyCurrentURL() {
+        guard let url = currentDisplayedURL else { return }
+        ChromaClipboard.copy(url.absoluteString)
+        copiedLinkURL = true
+        showStatus("Copied link URL")
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.5))
+            copiedLinkURL = false
+        }
+    }
+
+    private func returnToOriginalArticle() {
+        guard let session else { return }
+        if let originalTabID {
+            let extraTabs = session.tabs.filter { $0.id != originalTabID }
+            for extra in extraTabs {
+                session.close(extra)
+            }
+            if let originalTab = session.tabs.first(where: { $0.id == originalTabID }) {
+                session.select(originalTab)
+            }
+        }
+
+        activeExternalReaderURL = nil
+        mode = .nativeReader
+        hasRestoredScrollForCurrentLoad = false
+
+        guard let tab = session.activeTab else { return }
+        let targetLocalURL = originalArticleReaderURL ?? readerURL
+        if let targetLocalURL {
+            let currentServerPort = Int(LocalReaderServer.shared.port)
+            if targetLocalURL.host == "127.0.0.1",
+               let urlPort = targetLocalURL.port,
+               currentServerPort == 0 || urlPort != currentServerPort,
+               !originalArticleHTML.isEmpty {
+                let htmlSnapshot = originalArticleHTML
+                let slug = Self.stableSlug(for: itemUniqueKey)
+                Task { @MainActor in
+                    if let republished = try? await LocalReaderServer.shared.publish(html: htmlSnapshot, slug: slug) {
+                        readerURL = republished
+                        originalArticleReaderURL = republished
+                        tab.load(republished)
+                    } else {
+                        tab.loadHTMLString(htmlSnapshot, baseURL: itemResolvedURL)
+                    }
+                    syncWebViewBackForwardGestures(for: tab)
+                }
+                return
+            }
+            if tab.effectiveURL?.host == "127.0.0.1",
+               tab.effectiveURL?.path == targetLocalURL.path {
+                syncWebViewBackForwardGestures(for: tab)
+                return
+            }
+            if let backItem = tab.webView.backForwardList.backList.reversed().first(where: {
+                $0.url.host == "127.0.0.1" && $0.url.path == targetLocalURL.path
+            }) {
+                hasRestoredScrollForCurrentLoad = true
+                tab.webView.go(to: backItem)
+                syncWebViewBackForwardGestures(for: tab)
+                return
+            }
+            readerURL = targetLocalURL
+            tab.load(targetLocalURL)
+        } else if !originalArticleHTML.isEmpty {
+            tab.loadHTMLString(originalArticleHTML, baseURL: itemResolvedURL)
+        }
+        syncWebViewBackForwardGestures(for: tab)
     }
 
     private func savedSnippetBanner(bookmark: BookmarkItem, snippet: String) -> some View {
@@ -454,15 +741,33 @@ struct NativeArticleReaderView: View {
     @ViewBuilder
     private func translatePillButton(tab: BrowserTabAdapter?) -> some View {
         if let record = manager.preferredTranslationExtensionRecord {
-            Button {
-                triggerPrimaryTranslate(record: record, tab: tab)
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "character.bubble.fill")
-                        .font(.caption.weight(.semibold))
-                    Text("Translate")
-                        .font(.caption.weight(.semibold))
+            #if os(iOS)
+            if #available(iOS 27.1, *) {
+                AdaptiveToolbarActionLabel(
+                    title: "Translate",
+                    systemImage: "character.bubble.fill",
+                    isActive: isTranslationActive,
+                    accentColor: accent.color,
+                    elevatedBackground: nil
+                ) {
+                    triggerPrimaryTranslate(record: record, tab: tab)
                 }
+                .accessibilityLabel("Translate Article with \(record.name)")
+            } else {
+                translatePillButtonFallback(record: record, tab: tab)
+            }
+            #else
+            translatePillButtonFallback(record: record, tab: tab)
+            #endif
+        }
+    }
+
+    private func translatePillButtonFallback(record: InstalledExtensionRecord, tab: BrowserTabAdapter?) -> some View {
+        Button {
+            triggerPrimaryTranslate(record: record, tab: tab)
+        } label: {
+            Label("Translate", systemImage: "character.bubble.fill")
+                .font(.caption.weight(.semibold))
                 .foregroundStyle(isTranslationActive ? .white : accent.color)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
@@ -470,10 +775,9 @@ struct NativeArticleReaderView: View {
                     isTranslationActive ? accent.color : accent.color.opacity(0.14),
                     in: Capsule()
                 )
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Translate Article with \(record.name)")
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Translate Article with \(record.name)")
     }
 
     @ViewBuilder
@@ -542,18 +846,39 @@ struct NativeArticleReaderView: View {
         }
     }
 
+    @ViewBuilder
     private func modeToggleButton(tab: BrowserTabAdapter?) -> some View {
+        let title = mode == .nativeReader ? "Web" : "Reader"
+        let icon = mode == .nativeReader ? "safari" : "doc.text.fill"
+        #if os(iOS)
+        if #available(iOS 27.1, *) {
+            AdaptiveToolbarActionLabel(
+                title: title,
+                systemImage: icon,
+                isActive: false,
+                accentColor: accent.color,
+                elevatedBackground: theme.elevatedColor
+            ) {
+                switchDisplayMode(tab: tab)
+            }
+            .accessibilityLabel(mode == .nativeReader ? "View Original Webpage" : "Back to Native Reader")
+        } else {
+            modeToggleButtonFallback(title: title, icon: icon, tab: tab)
+        }
+        #else
+        modeToggleButtonFallback(title: title, icon: icon, tab: tab)
+        #endif
+    }
+
+    private func modeToggleButtonFallback(title: String, icon: String, tab: BrowserTabAdapter?) -> some View {
         Button {
             switchDisplayMode(tab: tab)
         } label: {
-            Label(
-                mode == .nativeReader ? "Web" : "Reader",
-                systemImage: mode == .nativeReader ? "safari" : "doc.text.fill"
-            )
-            .font(.caption.weight(.semibold))
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
-            .background(theme.elevatedColor, in: Capsule())
+            Label(title, systemImage: icon)
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(theme.elevatedColor, in: Capsule())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(mode == .nativeReader ? "View Original Webpage" : "Back to Native Reader")
@@ -568,9 +893,13 @@ struct NativeArticleReaderView: View {
         return Button {
             handleQuickBookmarkTap()
         } label: {
-            Image(systemName: bookmarked ? "bookmark.fill" : "bookmark")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(bookmarked ? ChromaPalette.starAmber : .primary)
+            Label(
+                bookmarked ? "Edit or Remove Bookmark" : "Quick Bookmark",
+                systemImage: bookmarked ? "bookmark.fill" : "bookmark"
+            )
+            .labelStyle(.iconOnly)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(bookmarked ? ChromaPalette.starAmber : .primary)
         }
         .accessibilityLabel(bookmarked ? "Edit or Remove Bookmark" : "Quick Bookmark")
     }
@@ -581,14 +910,64 @@ struct NativeArticleReaderView: View {
             return
         }
         guard let article else { return }
+        let normalizedURL = QuickBookmarkHelper.normalizedURLString(for: article)
+        let targetProfileID = article.profileID
+        if let existing = quickBookmarkedItem ?? QuickBookmarkHelper.findPageBookmark(
+            for: normalizedURL,
+            profileID: targetProfileID,
+            in: modelContext
+        ) {
+            quickBookmarkedItem = existing
+            presentQuickBookmarkBar(for: existing, headline: "Bookmarked")
+            return
+        }
         let cachedHTML = activeBodyHTML.nilIfEmpty ?? itemInitialHTML.nilIfEmpty
-        let result = QuickBookmarkHelper.toggleQuickBookmark(
-            for: article,
-            cachedHTMLOverride: cachedHTML,
+        let saved = QuickBookmarkHelper.upsertPageBookmark(
+            url: normalizedURL,
+            title: article.title,
+            sourceName: article.feed?.title,
+            imageURL: article.imageURL,
+            cachedContentHTML: cachedHTML,
+            mergeExistingTags: true,
+            profileID: targetProfileID,
             in: modelContext
         )
-        quickBookmarkedItem = result.bookmark
-        showStatus(result.isBookmarked ? "Saved to Bookmarks" : "Removed Bookmark")
+        article.isStarred = true
+        try? modelContext.save()
+        quickBookmarkedItem = saved
+        presentQuickBookmarkBar(for: saved, headline: "Saved to Bookmarks")
+    }
+
+    private var itemProfileID: String {
+        article?.profileID ?? bookmark?.profileID ?? profileManager.activeProfileID
+    }
+
+    private func presentQuickBookmarkBar(for bookmark: BookmarkItem, headline: String) {
+        quickBookmarkSuggestedTags = QuickBookmarkHelper.suggestedTags(profileID: itemProfileID, in: modelContext)
+        quickBookmarkBarHeadline = headline
+        withAnimation(.snappy(duration: 0.22)) {
+            quickBookmarkBarItem = bookmark
+        }
+        scheduleQuickBookmarkBarDismiss()
+    }
+
+    private func scheduleQuickBookmarkBarDismiss() {
+        quickBookmarkDismissTask?.cancel()
+        quickBookmarkDismissTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(6))
+            guard !Task.isCancelled else { return }
+            withAnimation(.snappy(duration: 0.22)) {
+                quickBookmarkBarItem = nil
+            }
+        }
+    }
+
+    private func dismissQuickBookmarkBar() {
+        quickBookmarkDismissTask?.cancel()
+        quickBookmarkDismissTask = nil
+        withAnimation(.snappy(duration: 0.22)) {
+            quickBookmarkBarItem = nil
+        }
     }
 
     private func moreOptionsMenu(tab: BrowserTabAdapter?) -> some View {
@@ -653,16 +1032,21 @@ struct NativeArticleReaderView: View {
                 } label: {
                     Label("Edit Tags & Note…", systemImage: "tag")
                 }
-            } else if let article {
+            } else if article != nil {
                 Button {
-                    article.isStarred.toggle()
+                    handleQuickBookmarkTap()
                 } label: {
-                    Label(article.isStarred ? "Remove Star" : "Quick Star",
-                          systemImage: article.isStarred ? "star.slash" : "star")
+                    Label(isQuickBookmarked ? "Manage Bookmark & Tags" : "Quick Bookmark & Tag",
+                          systemImage: isQuickBookmarked ? "bookmark.fill" : "bookmark")
                 }
             }
 
-            if let url = itemResolvedURL {
+            if let url = currentDisplayedURL {
+                Button {
+                    copyCurrentURL()
+                } label: {
+                    Label("Copy Link URL", systemImage: "doc.on.doc")
+                }
                 Button {
                     showSiteLogin = true
                 } label: {
@@ -678,7 +1062,8 @@ struct NativeArticleReaderView: View {
                 }
             }
         } label: {
-            Image(systemName: "ellipsis.circle")
+            Label("Reader Options", systemImage: "ellipsis.circle")
+                .labelStyle(.iconOnly)
         }
         .accessibilityLabel("Reader Options")
     }
@@ -743,8 +1128,8 @@ struct NativeArticleReaderView: View {
         mode = .nativeReader
         loopbackRecoveryAttempts = 0
         hasRestoredScrollForCurrentLoad = false
-        lastScrollY = 0
-        lastScrollRatio = 0
+        scrollTracker.y = 0
+        scrollTracker.ratio = 0
         hasShownResumeToast = false
         activeBodyHTML = itemInitialHTML
         syncQuickBookmarkedState()
@@ -784,9 +1169,12 @@ struct NativeArticleReaderView: View {
         let slug = Self.stableSlug(for: itemUniqueKey)
         let initialHTML = buildHTMLForCurrentItem(bodyHTML: activeBodyHTML)
         lastRenderedHTML = initialHTML
+        originalArticleHTML = initialHTML
+        activeExternalReaderURL = nil
 
         if let localURL = try? await LocalReaderServer.shared.publish(html: initialHTML, slug: slug) {
             readerURL = localURL
+            originalArticleReaderURL = localURL
             let activeSession: BrowserSession
             if let existingSession = session {
                 activeSession = existingSession
@@ -799,10 +1187,12 @@ struct NativeArticleReaderView: View {
                 activeSession = newSession
                 newSession.start(initialURL: localURL)
             }
+            originalTabID = activeSession.activeTab?.id
             _ = activeSession
         } else {
             // Fall back directly to in-memory HTML so the reader never renders blank if loopback fails.
             readerURL = nil
+            originalArticleReaderURL = nil
             if let existingSession = session {
                 configureSessionCallbacks(existingSession)
                 existingSession.loadHTMLString(initialHTML, baseURL: itemResolvedURL)
@@ -813,6 +1203,7 @@ struct NativeArticleReaderView: View {
                 newSession.start(initialURL: itemResolvedURL ?? URL(string: "about:blank")!)
                 newSession.loadHTMLString(initialHTML, baseURL: itemResolvedURL)
             }
+            originalTabID = session?.activeTab?.id
         }
         configureWebViewAppearance(session?.activeTab?.webView)
         syncWebViewBackForwardGestures(for: session?.activeTab)
@@ -831,6 +1222,7 @@ struct NativeArticleReaderView: View {
             guard !Task.isCancelled,
                   snapshotKey == itemUniqueKey,
                   mode == .nativeReader,
+                  !isViewingLinkedPage,
                   !lastRenderedHTML.isEmpty,
                   let activeTab = session?.activeTab,
                   !activeTab.isExtensionPage else {
@@ -905,6 +1297,8 @@ struct NativeArticleReaderView: View {
                     default: banner = "Loaded full article"
                     }
                     await publishAndShowHTML(updatedHTML, slug: existingSlug, tab: session?.activeTab, banner: banner)
+                    originalArticleHTML = updatedHTML
+                    originalArticleReaderURL = readerURL
                 }
                 return
             }
@@ -946,6 +1340,7 @@ struct NativeArticleReaderView: View {
         )
         let slug = "web-\(UInt(bitPattern: url.absoluteString.hashValue))"
         let banner = extracted.engine == "defuddle" ? "Webpage converted · Defuddle" : "Webpage converted to Reader"
+        activeExternalReaderURL = url
         await publishAndShowHTML(html, slug: slug, tab: tab, banner: banner)
     }
 
@@ -978,30 +1373,34 @@ struct NativeArticleReaderView: View {
         guard let webView = tab?.webView else { return }
         // Let NavigationStack's interactive pop gesture win in Native Reader mode
         // or when the web view has no in-page back history.
-        webView.allowsBackForwardNavigationGestures = (mode == .webPage && (tab?.canGoBack ?? false))
+        webView.allowsBackForwardNavigationGestures = (tab?.canGoBack ?? false) && (mode == .webPage || isViewingLinkedPage)
     }
 
     private func switchDisplayMode(tab: BrowserTabAdapter?) {
         if mode == .nativeReader {
             guard let webURL = itemResolvedURL else { return }
+            activeExternalReaderURL = nil
             mode = .webPage
             tab?.load(webURL)
         } else {
-            if let currentURL = tab?.url,
+            if let currentURL = tab?.effectiveURL,
                currentURL.host != "127.0.0.1",
                isDifferentArticlePage(currentURL, from: itemResolvedURL) {
                 Task { await openWebpageInReader(url: currentURL, tab: tab) }
-            } else if let localURL = readerURL {
-                mode = .nativeReader
-                tab?.load(localURL)
+            } else {
+                returnToOriginalArticle()
             }
         }
     }
 
     private func presentPageBookmarkDraft() async {
         let activeTab = session?.activeTab
-        let currentWebURL = activeTab?.url?.host != "127.0.0.1" ? activeTab?.url : nil
+        let currentWebURL = activeTab?.effectiveURL?.host != "127.0.0.1" ? activeTab?.effectiveURL : nil
         let targetURL = (currentWebURL ?? itemResolvedURL)?.absoluteString ?? bookmark?.url ?? article?.link ?? ""
+        if let existing = QuickBookmarkHelper.findPageBookmark(for: targetURL, profileID: itemProfileID, in: modelContext) {
+            editingBookmark = existing
+            return
+        }
         let targetTitle = (currentWebURL != nil ? activeTab?.title.nilIfEmpty : nil) ?? itemTitle
         let cachedHTML = await resolvedBookmarkContentHTML(tab: activeTab, pageURL: currentWebURL ?? itemResolvedURL)
         bookmarkDraft = BookmarkDraft(
@@ -1030,7 +1429,7 @@ struct NativeArticleReaderView: View {
 
     private func presentSnippetDraft(selectedText: String) async {
         let activeTab = session?.activeTab
-        let currentWebURL = activeTab?.url?.host != "127.0.0.1" ? activeTab?.url : nil
+        let currentWebURL = activeTab?.effectiveURL?.host != "127.0.0.1" ? activeTab?.effectiveURL : nil
         let targetURL = (currentWebURL ?? itemResolvedURL)?.absoluteString ?? bookmark?.url ?? article?.link ?? ""
         let targetTitle = (currentWebURL != nil ? activeTab?.title.nilIfEmpty : nil) ?? itemTitle
         let cachedHTML = await resolvedBookmarkContentHTML(tab: activeTab, pageURL: currentWebURL ?? itemResolvedURL)
@@ -1108,7 +1507,7 @@ struct NativeArticleReaderView: View {
             quickBookmarkedItem = bookmark
         } else if let article {
             let normalizedURL = QuickBookmarkHelper.normalizedURLString(for: article)
-            quickBookmarkedItem = QuickBookmarkHelper.findPageBookmark(for: normalizedURL, in: modelContext)
+            quickBookmarkedItem = QuickBookmarkHelper.findPageBookmark(for: normalizedURL, profileID: article.profileID, in: modelContext)
         } else {
             quickBookmarkedItem = nil
         }
@@ -1122,9 +1521,9 @@ struct NativeArticleReaderView: View {
             }
         }
         targetSession.onScrollProgress = { y, ratio in
-            guard mode == .nativeReader else { return }
-            lastScrollY = y
-            lastScrollRatio = ratio
+            guard mode == .nativeReader, !isViewingLinkedPage else { return }
+            scrollTracker.y = y
+            scrollTracker.ratio = ratio
             guard y >= 16 || ratio >= 0.02 else { return }
             ReadingProgressStore.shared.saveArticle(
                 itemKey: currentKey,
@@ -1136,11 +1535,11 @@ struct NativeArticleReaderView: View {
     }
 
     private func persistCurrentScrollProgress(flush: Bool) {
-        guard mode == .nativeReader, (lastScrollY >= 16 || lastScrollRatio >= 0.02) else { return }
+        guard mode == .nativeReader, !isViewingLinkedPage, (scrollTracker.y >= 16 || scrollTracker.ratio >= 0.02) else { return }
         ReadingProgressStore.shared.saveArticle(
             itemKey: itemUniqueKey,
-            scrollY: lastScrollY,
-            scrollRatio: lastScrollRatio,
+            scrollY: scrollTracker.y,
+            scrollRatio: scrollTracker.ratio,
             retention: settings.readingProgressRetention.timeInterval
         )
         if flush {
@@ -1202,3 +1601,44 @@ struct NativeArticleReaderView: View {
         }
     }
 }
+
+#if os(iOS)
+@available(iOS 27.1, *)
+private struct AdaptiveToolbarActionLabel: View {
+    let title: String
+    let systemImage: String
+    let isActive: Bool
+    let accentColor: Color
+    let elevatedBackground: Color?
+    let action: () -> Void
+
+    @Environment(\.toolbarVerticalEdge) private var toolbarVerticalEdge
+
+    var body: some View {
+        Button(action: action) {
+            if toolbarVerticalEdge != nil {
+                Label(title, systemImage: systemImage)
+                    .labelStyle(.iconOnly)
+                    .foregroundStyle(isActive ? accentColor : (elevatedBackground == nil ? accentColor : .primary))
+            } else if let elevatedBackground {
+                Label(title, systemImage: systemImage)
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(elevatedBackground, in: Capsule())
+            } else {
+                Label(title, systemImage: systemImage)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(isActive ? .white : accentColor)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(
+                        isActive ? accentColor : accentColor.opacity(0.14),
+                        in: Capsule()
+                    )
+            }
+        }
+        .buttonStyle(.plain)
+    }
+}
+#endif

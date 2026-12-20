@@ -543,7 +543,7 @@ final class LocalMCPServer {
                 "isDefault": profile.isDefault,
                 "isActive": profile.id == profileManager.activeProfile.id,
                 "feedCount": profileManager.feedCount(for: profile),
-                "folderOrder": profile.folderOrder
+                "folderOrder": profile.folderOrder ?? []
             ]
         }
         return [
@@ -558,7 +558,11 @@ final class LocalMCPServer {
         }
         let folderFilter = (args["folder"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        let descriptor = FetchDescriptor<Feed>(sortBy: [SortDescriptor(\.title, order: .forward)])
+        let pid = profile.id
+        let descriptor = FetchDescriptor<Feed>(
+            predicate: #Predicate { $0.profileID == pid },
+            sortBy: [SortDescriptor(\.title, order: .forward)]
+        )
         let allFeeds = (try? modelContext.fetch(descriptor)) ?? []
         let filtered = allFeeds.filter { feed in
             guard let folderFilter, !folderFilter.isEmpty else { return true }
@@ -600,7 +604,11 @@ final class LocalMCPServer {
         let query = (args["query"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         let limit = min(max(Self.intArg(args["limit"], defaultValue: 30), 1), 200)
 
-        let descriptor = FetchDescriptor<Article>(sortBy: [SortDescriptor(\.sortDate, order: .reverse)])
+        let pid = profile.id
+        let descriptor = FetchDescriptor<Article>(
+            predicate: #Predicate { $0.profileID == pid },
+            sortBy: [SortDescriptor(\.sortDate, order: .reverse)]
+        )
         let fetched = (try? modelContext.fetch(descriptor)) ?? []
 
         var matched: [[String: Any]] = []
@@ -674,12 +682,13 @@ final class LocalMCPServer {
             return ["error": "Provide either article_key or url."]
         }
 
+        let pid = profile.id
         var article: Article?
         if !articleKey.isEmpty {
-            let descriptor = FetchDescriptor<Article>(predicate: #Predicate { $0.uniqueKey == articleKey })
+            let descriptor = FetchDescriptor<Article>(predicate: #Predicate { $0.profileID == pid && $0.uniqueKey == articleKey })
             article = try? modelContext.fetch(descriptor).first
         } else if !rawURL.isEmpty {
-            let descriptor = FetchDescriptor<Article>(predicate: #Predicate { $0.link == rawURL })
+            let descriptor = FetchDescriptor<Article>(predicate: #Predicate { $0.profileID == pid && $0.link == rawURL })
             article = try? modelContext.fetch(descriptor).first
         }
 
@@ -737,7 +746,11 @@ final class LocalMCPServer {
         let query = (args["query"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         let limit = min(max(Self.intArg(args["limit"], defaultValue: 50), 1), 200)
 
-        let descriptor = FetchDescriptor<BookmarkItem>(sortBy: [SortDescriptor(\.createdAt, order: .reverse)])
+        let pid = profile.id
+        let descriptor = FetchDescriptor<BookmarkItem>(
+            predicate: #Predicate { $0.profileID == pid },
+            sortBy: [SortDescriptor(\.createdAt, order: .reverse)]
+        )
         let fetched = (try? modelContext.fetch(descriptor)) ?? []
 
         var matched: [[String: Any]] = []
@@ -801,19 +814,54 @@ final class LocalMCPServer {
         let rawTags = (args["tags"] as? [String]) ?? []
         let normalizedTags = BookmarkTagCodec.normalize(rawTags)
 
-        let bookmark = BookmarkItem(
-            url: normalizedURL,
-            title: resolvedTitle,
-            sourceName: sourceName?.isEmpty == true ? nil : sourceName,
-            snippetText: snippet?.isEmpty == true ? nil : snippet,
-            note: note?.isEmpty == true ? nil : note,
-            tags: normalizedTags
-        )
-        modelContext.insert(bookmark)
-        do {
-            try modelContext.save()
-        } catch {
-            return ["error": "Failed to save bookmark: \(error.localizedDescription)"]
+        let bookmark: BookmarkItem
+        if let snippet, !snippet.isEmpty {
+            if let existing = QuickBookmarkHelper.findSnippetBookmark(
+                for: normalizedURL,
+                snippetText: snippet,
+                profileID: profile.id,
+                in: modelContext
+            ) {
+                existing.title = BookmarkMergeLogic.pickBestTitle(existing: existing.title, incoming: resolvedTitle, url: normalizedURL)
+                existing.sourceName = (sourceName?.isEmpty == true ? nil : sourceName) ?? existing.sourceName
+                existing.note = BookmarkMergeLogic.mergeNotes(existing.note, note)
+                existing.tags = BookmarkMergeLogic.mergeTags(existing.tags, normalizedTags)
+                existing.createdAt = Date()
+                do {
+                    try modelContext.save()
+                } catch {
+                    return ["error": "Failed to save bookmark: \(error.localizedDescription)"]
+                }
+                bookmark = existing
+            } else {
+                let created = BookmarkItem(
+                    url: normalizedURL,
+                    title: resolvedTitle,
+                    sourceName: sourceName?.isEmpty == true ? nil : sourceName,
+                    snippetText: snippet,
+                    note: note?.isEmpty == true ? nil : note,
+                    tags: normalizedTags,
+                    profileID: profile.id
+                )
+                modelContext.insert(created)
+                do {
+                    try modelContext.save()
+                } catch {
+                    return ["error": "Failed to save bookmark: \(error.localizedDescription)"]
+                }
+                bookmark = created
+            }
+        } else {
+            bookmark = QuickBookmarkHelper.upsertPageBookmark(
+                url: normalizedURL,
+                title: resolvedTitle,
+                sourceName: sourceName?.isEmpty == true ? nil : sourceName,
+                note: note?.isEmpty == true ? nil : note,
+                tags: normalizedTags,
+                mergeExistingTags: true,
+                profileID: profile.id,
+                in: modelContext
+            )
         }
 
         return [
@@ -850,6 +898,7 @@ final class LocalMCPServer {
                 urlInput: urlInput,
                 folderName: folderName?.isEmpty == true ? nil : folderName,
                 preferExtensionBrowser: preferExt,
+                profileID: profile.id,
                 in: modelContext
             )
             return [
@@ -885,7 +934,8 @@ final class LocalMCPServer {
             return ["error": "Provide article_keys or feed_url."]
         }
 
-        let descriptor = FetchDescriptor<Article>()
+        let pid = profile.id
+        let descriptor = FetchDescriptor<Article>(predicate: #Predicate { $0.profileID == pid })
         let allArticles = (try? modelContext.fetch(descriptor)) ?? []
         let keySet = Set(keys)
 

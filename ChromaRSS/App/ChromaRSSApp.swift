@@ -27,40 +27,87 @@ struct ChromaRSSApp: App {
 
     var body: some Scene {
         WindowGroup {
+            @Bindable var pm = profileManager
             Group {
                 #if os(macOS)
                 if let outputDir = screenshotOutputDir {
                     ScreenshotHarnessView(outputDir: outputDir)
-                        .modelContainer(profileManager.activeContainer)
+                        .modelContainer(profileManager.sharedContainer)
                 } else {
                     RootTabView()
                         .frame(minWidth: 960, minHeight: 680)
-                        .id(profileManager.activeProfileID)
-                        .modelContainer(profileManager.activeContainer)
                         .task(id: profileManager.activeProfileID) {
                             syncService.lastError = nil
                             await syncService.bootstrapFeedsIfNeeded(
                                 settings: settings,
+                                profileID: profileManager.activeProfileID,
                                 allowStarterSeed: profileManager.activeProfile.isDefault,
-                                in: profileManager.activeContainer.mainContext
+                                in: profileManager.sharedContainer.mainContext
                             )
                         }
                 }
                 #else
                 RootTabView()
-                    .id(profileManager.activeProfileID)
-                    .modelContainer(profileManager.activeContainer)
                     .task(id: profileManager.activeProfileID) {
                         syncService.lastError = nil
                         await syncService.bootstrapFeedsIfNeeded(
                             settings: settings,
+                            profileID: profileManager.activeProfileID,
                             allowStarterSeed: profileManager.activeProfile.isDefault,
-                            in: profileManager.activeContainer.mainContext
+                            in: profileManager.sharedContainer.mainContext
                         )
                     }
                 #endif
             }
+            .modelContainer(profileManager.sharedContainer)
+            #if os(iOS)
+            .fullScreenCover(isPresented: $pm.isShowingOnboarding) {
+                ProfileOnboardingView(isFirstLaunch: !settings.hasCompletedOnboarding) {
+                    refreshActiveProfileFeedsAfterOnboarding()
+                }
+                .environment(settings)
+                .environment(extensionManager)
+                .environment(syncService)
+                .environment(profileManager)
+                .environment(\.chromaTheme, settings.readerTheme)
+                .environment(\.chromaHeadlineDesign, settings.headlineDesign)
+                .environment(\.chromaSurfaceStyle, settings.surfaceStyle)
+                .environment(\.chromaAccent, settings.accentStyle)
+                .tint(settings.accentStyle.color)
+            }
+            #else
+            .sheet(isPresented: $pm.isShowingOnboarding) {
+                ProfileOnboardingView(isFirstLaunch: !settings.hasCompletedOnboarding) {
+                    refreshActiveProfileFeedsAfterOnboarding()
+                }
+                .environment(settings)
+                .environment(extensionManager)
+                .environment(syncService)
+                .environment(profileManager)
+                .environment(\.chromaTheme, settings.readerTheme)
+                .environment(\.chromaHeadlineDesign, settings.headlineDesign)
+                .environment(\.chromaSurfaceStyle, settings.surfaceStyle)
+                .environment(\.chromaAccent, settings.accentStyle)
+                .tint(settings.accentStyle.color)
+            }
+            #endif
+            .sheet(item: $pm.presentedSheetMode) { mode in
+                ManageProfilesSheet(initialMode: mode)
+                    .environment(settings)
+                    .environment(extensionManager)
+                    .environment(syncService)
+                    .environment(profileManager)
+                    .environment(\.chromaTheme, settings.readerTheme)
+                    .environment(\.chromaHeadlineDesign, settings.headlineDesign)
+                    .environment(\.chromaSurfaceStyle, settings.surfaceStyle)
+                    .environment(\.chromaAccent, settings.accentStyle)
+                    .tint(settings.accentStyle.color)
+            }
             .task {
+                profileManager.onWillSwitchOrDeleteProfile = { [syncService] in
+                    syncService.cancelActiveRefreshes()
+                }
+                evaluateFirstLaunchOnboardingIfNeeded()
                 LocalMCPServer.shared.configure(
                     settings: settings,
                     profileManager: profileManager,
@@ -89,6 +136,38 @@ struct ChromaRSSApp: App {
             .environment(\.chromaSurfaceStyle, settings.surfaceStyle)
             .environment(\.chromaAccent, settings.accentStyle)
             .tint(settings.accentStyle.color)
+        }
+    }
+
+    private func evaluateFirstLaunchOnboardingIfNeeded() {
+        guard screenshotOutputDir == nil else { return }
+        let args = CommandLine.arguments
+        if args.contains("--sim-open-onboarding") {
+            profileManager.isShowingOnboarding = true
+            return
+        }
+        let hasOtherSimFlag = args.contains { $0.hasPrefix("--sim-") }
+        guard !hasOtherSimFlag, !settings.hasCompletedOnboarding else { return }
+
+        let pid = profileManager.activeProfileID
+        let existingFeedCount = (try? profileManager.sharedContainer.mainContext.fetchCount(
+            FetchDescriptor<Feed>(predicate: #Predicate { $0.profileID == pid })
+        )) ?? 0
+        if existingFeedCount > 0 || profileManager.profiles.count > 1 {
+            settings.hasCompletedOnboarding = true
+            return
+        }
+        profileManager.isShowingOnboarding = true
+    }
+
+    private func refreshActiveProfileFeedsAfterOnboarding() {
+        let pid = profileManager.activeProfileID
+        let activeContext = profileManager.sharedContainer.mainContext
+        Task {
+            let feeds = (try? activeContext.fetch(
+                FetchDescriptor<Feed>(predicate: #Predicate { $0.profileID == pid })
+            )) ?? []
+            await syncService.refreshAll(feeds: feeds, in: activeContext)
         }
     }
 }

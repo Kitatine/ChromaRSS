@@ -2,6 +2,8 @@ import Foundation
 import Observation
 import SwiftData
 import SwiftUI
+import os
+import ChromaRSSCore
 
 #if canImport(UIKit)
 import UIKit
@@ -33,6 +35,8 @@ struct FeedProfile: Codable, Identifiable, Hashable, Sendable {
         "briefcase.fill",
         "book.fill",
         "cpu.fill",
+        "chart.line.uptrend.xyaxis",
+        "paintbrush.pointed.fill",
         "globe",
         "sparkles",
         "newspaper.fill",
@@ -70,18 +74,23 @@ enum ProfileAvatarUpdate {
 @MainActor
 @Observable
 final class ProfileManager {
+    private static let logger = Logger(subsystem: "com.kitawu.ChromaRSS", category: "ProfileManager")
     private static let activeProfileDefaultsKey = "activeFeedProfileID"
+    private static let pendingCleanupDefaultsKey = "pendingDeletedProfileStorePaths"
+    private static let unifiedMigrationDefaultsKey = "didMigrateToUnifiedProfileStoreV1"
 
     private(set) var profiles: [FeedProfile]
     private(set) var activeProfileID: String
-    private(set) var activeContainer: ModelContainer
+    let sharedContainer: ModelContainer
+    var activeContainer: ModelContainer { sharedContainer }
     var activeTab: String
     var presentedSheetMode: ManageProfilesMode?
+    var isShowingOnboarding: Bool = false
+    @ObservationIgnored var onWillSwitchOrDeleteProfile: (() -> Void)?
 
-    private var containerCache: [String: ModelContainer] = [:]
     private var avatarCache: [String: Image] = [:]
     private var inMemoryAvatarData: [String: Data] = [:]
-    private let inMemoryOnly: Bool
+    let inMemoryOnly: Bool
     private let profilesDirectory: URL
     private let avatarsDirectory: URL
 
@@ -112,6 +121,8 @@ final class ProfileManager {
                     try? encoded.write(to: metadataURL, options: .atomic)
                 }
             }
+            // Load profiles BEFORE cleaning up pending store paths so any active/non-deleted profile store is rescued.
+            Self.cleanupPendingDeletedStores(preservingProfileIDs: Set(loadedProfiles.map(\.id)))
         }
 
         let storedActiveID = inMemoryOnly
@@ -121,29 +132,30 @@ final class ProfileManager {
             ?? loadedProfiles.first
             ?? .defaultProfile
 
-        let initialContainer = Self.buildContainer(
-            for: resolvedActive,
-            inMemoryOnly: inMemoryOnly,
-            profilesDirectory: directory
-        )
+        let unifiedContainer = Self.buildUnifiedContainer(inMemoryOnly: inMemoryOnly, appSupportDirectory: appSupport)
 
         self.profiles = loadedProfiles
         self.activeProfileID = resolvedActive.id
-        self.activeContainer = initialContainer
-        self.containerCache[resolvedActive.id] = initialContainer
+        self.sharedContainer = unifiedContainer
 
         if !inMemoryOnly {
+            backfillBookmarkCanonicalURLs()
+            // Always scan for unmigrated legacy non-default profile stores (no-op once archived to MigratedBackups/).
+            migrateLegacyNonDefaultProfileStores()
+            UserDefaults.standard.set(true, forKey: Self.unifiedMigrationDefaultsKey)
             applySimulatorHooksIfNeeded()
         }
     }
 
     func select(_ profile: FeedProfile) {
         guard profiles.contains(where: { $0.id == profile.id }) else { return }
+        if activeProfileID != profile.id {
+            onWillSwitchOrDeleteProfile?()
+        }
         activeProfileID = profile.id
         if !inMemoryOnly {
             UserDefaults.standard.set(profile.id, forKey: Self.activeProfileDefaultsKey)
         }
-        activeContainer = container(for: profile)
     }
 
     @discardableResult
@@ -171,6 +183,113 @@ final class ProfileManager {
             select(profile)
         }
         return profile
+    }
+
+    @discardableResult
+    func createPresetProfile(
+        from preset: ProfilePreset,
+        preferExtensionBrowser: Bool,
+        switchImmediately: Bool = true
+    ) -> FeedProfile {
+        let resolvedName = uniqueProfileName(startingWith: preset.name)
+        let profile = createBlankProfile(
+            name: resolvedName,
+            icon: preset.icon,
+            colorName: preset.accentStyleName,
+            switchImmediately: switchImmediately
+        )
+        seedPresetFeeds(
+            preset.feeds,
+            profileID: profile.id,
+            preferExtensionBrowser: preferExtensionBrowser,
+            in: sharedContainer.mainContext
+        )
+        return profile
+    }
+
+    func applyOnboardingPresets(_ presets: [ProfilePreset], preferExtensionBrowser: Bool) {
+        guard !presets.isEmpty else { return }
+
+        let activeID = activeProfile.id
+        let activeContext = sharedContainer.mainContext
+        let activeFeedCount = (try? activeContext.fetchCount(
+            FetchDescriptor<Feed>(predicate: #Predicate { $0.profileID == activeID })
+        )) ?? 0
+        let activeBookmarkCount = (try? activeContext.fetchCount(
+            FetchDescriptor<BookmarkItem>(predicate: #Predicate { $0.profileID == activeID })
+        )) ?? 0
+
+        if activeProfile.isDefault && activeFeedCount == 0 && activeBookmarkCount == 0 {
+            let first = presets[0]
+            updateProfile(
+                id: activeProfile.id,
+                name: first.name,
+                icon: first.icon,
+                colorName: first.accentStyleName
+            )
+            seedPresetFeeds(
+                first.feeds,
+                profileID: activeID,
+                preferExtensionBrowser: preferExtensionBrowser,
+                in: activeContext
+            )
+            for preset in presets.dropFirst() {
+                createPresetProfile(from: preset, preferExtensionBrowser: preferExtensionBrowser, switchImmediately: false)
+            }
+        } else {
+            var firstCreated: FeedProfile?
+            for preset in presets {
+                let created = createPresetProfile(
+                    from: preset,
+                    preferExtensionBrowser: preferExtensionBrowser,
+                    switchImmediately: false
+                )
+                if firstCreated == nil {
+                    firstCreated = created
+                }
+            }
+            if let firstCreated {
+                select(firstCreated)
+            }
+        }
+    }
+
+    private func uniqueProfileName(startingWith base: String) -> String {
+        let existingNames = Set(profiles.map { $0.name.lowercased() })
+        if !existingNames.contains(base.lowercased()) {
+            return base
+        }
+        var suffix = 2
+        while existingNames.contains("\(base) \(suffix)".lowercased()) {
+            suffix += 1
+        }
+        return "\(base) \(suffix)"
+    }
+
+    private func seedPresetFeeds(
+        _ presetFeeds: [ProfilePresetFeed],
+        profileID: String,
+        preferExtensionBrowser: Bool,
+        in context: ModelContext
+    ) {
+        let pid = profileID
+        for preset in presetFeeds {
+            let targetURL = preset.url
+            var descriptor = FetchDescriptor<Feed>(predicate: #Predicate { $0.profileID == pid && $0.feedURL == targetURL })
+            descriptor.fetchLimit = 1
+            if let existing = try? context.fetch(descriptor), !existing.isEmpty {
+                continue
+            }
+            let feed = Feed(
+                feedURL: preset.url,
+                title: preset.title,
+                folderName: preset.folder,
+                preferExtensionBrowser: preferExtensionBrowser,
+                profileID: pid
+            )
+            context.insert(feed)
+        }
+        try? context.save()
     }
 
     func updateProfile(
@@ -206,30 +325,56 @@ final class ProfileManager {
 
     func deleteProfile(id: String) {
         guard profiles.count > 1,
-              let index = profiles.firstIndex(where: { $0.id == id }) else { return }
+              let index = profiles.firstIndex(where: { $0.id == id }),
+              let fallback = profiles.first(where: { $0.id != id }) else { return }
 
         let removed = profiles[index]
-        let fallback = profiles.first(where: { $0.id != id }) ?? .defaultProfile
-        if activeProfileID == id {
+        let targetID = removed.id
+        onWillSwitchOrDeleteProfile?()
+        if activeProfileID == targetID {
             select(fallback)
         }
 
+        let context = sharedContainer.mainContext
+        if let articles = try? context.fetch(FetchDescriptor<Article>(predicate: #Predicate { $0.profileID == targetID })) {
+            for article in articles { context.delete(article) }
+        }
+        if let feeds = try? context.fetch(FetchDescriptor<Feed>(predicate: #Predicate { $0.profileID == targetID })) {
+            for feed in feeds { context.delete(feed) }
+        }
+        if let bookmarks = try? context.fetch(FetchDescriptor<BookmarkItem>(predicate: #Predicate { $0.profileID == targetID })) {
+            for bookmark in bookmarks { context.delete(bookmark) }
+        }
+        try? context.save()
+
         profiles.remove(at: index)
-        containerCache.removeValue(forKey: id)
         removeAvatarFile(named: removed.avatarFilename)
         saveProfilesMetadata()
+    }
 
-        if !inMemoryOnly && id != FeedProfile.defaultID {
-            let baseURL = Self.storeURL(for: id, in: profilesDirectory)
-            let sidecars = [
-                baseURL,
-                URL(fileURLWithPath: baseURL.path + "-wal"),
-                URL(fileURLWithPath: baseURL.path + "-shm")
-            ]
-            for fileURL in sidecars {
-                try? FileManager.default.removeItem(at: fileURL)
+    private static func enqueueStoreCleanup(path: String) {
+        var pending = UserDefaults.standard.stringArray(forKey: pendingCleanupDefaultsKey) ?? []
+        if !pending.contains(path) {
+            pending.append(path)
+            UserDefaults.standard.set(pending, forKey: pendingCleanupDefaultsKey)
+        }
+    }
+
+    private static func cleanupPendingDeletedStores(preservingProfileIDs: Set<String> = []) {
+        let pending = UserDefaults.standard.stringArray(forKey: pendingCleanupDefaultsKey) ?? []
+        guard !pending.isEmpty else { return }
+        for path in pending {
+            let stem = URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+            if preservingProfileIDs.contains(stem) {
+                Self.logger.warning("Rescued legacy store from pending cleanup for active profile \(stem, privacy: .public)")
+                continue
+            }
+            let sidecars = [path, path + "-wal", path + "-shm"]
+            for filePath in sidecars {
+                try? FileManager.default.removeItem(atPath: filePath)
             }
         }
+        UserDefaults.standard.removeObject(forKey: pendingCleanupDefaultsKey)
     }
 
     var activePinnedFeedURLs: [String] {
@@ -438,8 +583,10 @@ final class ProfileManager {
     }
 
     func feedCount(for profile: FeedProfile) -> Int {
-        let targetContainer = container(for: profile)
-        return (try? targetContainer.mainContext.fetchCount(FetchDescriptor<Feed>())) ?? 0
+        let targetID = profile.id
+        return (try? sharedContainer.mainContext.fetchCount(
+            FetchDescriptor<Feed>(predicate: #Predicate { $0.profileID == targetID })
+        )) ?? 0
     }
 
     func profile(matching idOrName: String?) -> FeedProfile {
@@ -455,16 +602,7 @@ final class ProfileManager {
     }
 
     func container(for profile: FeedProfile) -> ModelContainer {
-        if let cached = containerCache[profile.id] {
-            return cached
-        }
-        let created = Self.buildContainer(
-            for: profile,
-            inMemoryOnly: inMemoryOnly,
-            profilesDirectory: profilesDirectory
-        )
-        containerCache[profile.id] = created
-        return created
+        sharedContainer
     }
 
     private func saveProfilesMetadata() {
@@ -480,26 +618,186 @@ final class ProfileManager {
         directory.appendingPathComponent("\(profileID).store")
     }
 
-    private static func buildContainer(
-        for profile: FeedProfile,
-        inMemoryOnly: Bool,
-        profilesDirectory: URL
-    ) -> ModelContainer {
+    private static func buildUnifiedContainer(inMemoryOnly: Bool, appSupportDirectory: URL) -> ModelContainer {
+        let config = ModelConfiguration(isStoredInMemoryOnly: inMemoryOnly)
         do {
-            let config: ModelConfiguration
-            if inMemoryOnly {
-                config = ModelConfiguration(isStoredInMemoryOnly: true)
-            } else if profile.isDefault {
-                // Keep the original default SQLite store so existing subscriptions upgrade intact.
-                config = ModelConfiguration(isStoredInMemoryOnly: false)
-            } else {
-                try? FileManager.default.createDirectory(at: profilesDirectory, withIntermediateDirectories: true)
-                let url = storeURL(for: profile.id, in: profilesDirectory)
-                config = ModelConfiguration(url: url)
-            }
             return try ModelContainer(for: Feed.self, Article.self, BookmarkItem.self, configurations: config)
         } catch {
-            fatalError("Failed to create SwiftData container for profile \(profile.id): \(error)")
+            Self.logger.error("Failed to open default unified SwiftData container: \(error.localizedDescription, privacy: .public)")
+            if !inMemoryOnly {
+                let fallbackDir = appSupportDirectory.appendingPathComponent("ChromaRSS", isDirectory: true)
+                try? FileManager.default.createDirectory(at: fallbackDir, withIntermediateDirectories: true)
+                let fallbackURL = fallbackDir.appendingPathComponent("Unified.store")
+                let persistentConfig = ModelConfiguration(url: fallbackURL)
+                if let persistentContainer = try? ModelContainer(
+                    for: Feed.self, Article.self, BookmarkItem.self,
+                    configurations: persistentConfig
+                ) {
+                    let legacyDefaultURL = appSupportDirectory.appendingPathComponent("default.store")
+                    if FileManager.default.fileExists(atPath: legacyDefaultURL.path) {
+                        Self.importLegacySnapshot(
+                            from: legacyDefaultURL,
+                            profileID: FeedProfile.defaultID,
+                            into: persistentContainer.mainContext,
+                            archiveDirectory: fallbackDir.appendingPathComponent("MigratedBackups", isDirectory: true)
+                        )
+                    }
+                    return persistentContainer
+                }
+            }
+            let fallbackConfig = ModelConfiguration(isStoredInMemoryOnly: true)
+            return try! ModelContainer(for: Feed.self, Article.self, BookmarkItem.self, configurations: fallbackConfig)
+        }
+    }
+
+    private func backfillBookmarkCanonicalURLs() {
+        let context = sharedContainer.mainContext
+        guard let items = try? context.fetch(FetchDescriptor<BookmarkItem>(predicate: #Predicate { $0.canonicalURL == "" })),
+              !items.isEmpty else {
+            return
+        }
+        for item in items {
+            item.canonicalURL = BookmarkMergeLogic.canonicalURLKey(for: item.url)
+        }
+        try? context.save()
+    }
+
+    private func migrateLegacyNonDefaultProfileStores() {
+        let targetContext = sharedContainer.mainContext
+        let backupDirectory = profilesDirectory.appendingPathComponent("MigratedBackups", isDirectory: true)
+        for profile in profiles where !profile.isDefault {
+            let legacyURL = Self.storeURL(for: profile.id, in: profilesDirectory)
+            guard FileManager.default.fileExists(atPath: legacyURL.path) else { continue }
+            Self.importLegacySnapshot(
+                from: legacyURL,
+                profileID: profile.id,
+                into: targetContext,
+                archiveDirectory: backupDirectory
+            )
+        }
+    }
+
+    private static func importLegacySnapshot(
+        from legacyURL: URL,
+        profileID: String,
+        into targetContext: ModelContext,
+        archiveDirectory: URL
+    ) {
+        let snapshot: LegacyStoreSnapshot
+        do {
+            snapshot = try LegacyStoreReader.read(storeURL: legacyURL)
+        } catch {
+            Self.logger.error("Failed reading legacy store for profile \(profileID, privacy: .public) at \(legacyURL.path, privacy: .public): \(error.localizedDescription, privacy: .public). Keeping file intact.")
+            return
+        }
+
+        let pid = profileID
+        var existingFeedsByURL: [String: Feed] = [:]
+        if let existingFeeds = try? targetContext.fetch(FetchDescriptor<Feed>(predicate: #Predicate { $0.profileID == pid })) {
+            for f in existingFeeds {
+                existingFeedsByURL[f.feedURL] = f
+            }
+        }
+
+        var migratedFeedCount = 0
+        for lf in snapshot.feeds {
+            if existingFeedsByURL[lf.feedURL] != nil { continue }
+            let copied = Feed(
+                feedURL: lf.feedURL,
+                title: lf.title,
+                siteURL: lf.siteURL,
+                feedDescription: lf.feedDescription,
+                iconURL: lf.iconURL,
+                folderName: lf.folderName,
+                preferExtensionBrowser: lf.preferExtensionBrowser,
+                profileID: pid
+            )
+            copied.lastUpdated = lf.lastUpdated
+            if let createdAt = lf.createdAt {
+                copied.createdAt = createdAt
+            }
+            targetContext.insert(copied)
+            existingFeedsByURL[copied.feedURL] = copied
+            migratedFeedCount += 1
+        }
+
+        var existingArticleKeys: Set<String> = []
+        if let existingArticles = try? targetContext.fetch(FetchDescriptor<Article>(predicate: #Predicate { $0.profileID == pid })) {
+            existingArticleKeys = Set(existingArticles.map(\.uniqueKey))
+        }
+        var migratedArticleCount = 0
+        for la in snapshot.articles {
+            let scopedKey = Article.makeUniqueKey(profileID: pid, feedURL: la.feedURL, guid: la.guid)
+            if existingArticleKeys.contains(scopedKey) { continue }
+            let copied = Article(
+                feedURL: la.feedURL,
+                guid: la.guid,
+                title: la.title,
+                link: la.link,
+                author: la.author,
+                summary: la.summary,
+                contentHTML: la.contentHTML,
+                imageURL: la.imageURL,
+                publishedAt: la.publishedAt,
+                profileID: pid
+            )
+            copied.sortDate = la.sortDate
+            copied.isRead = la.isRead
+            copied.isStarred = la.isStarred
+            copied.feed = existingFeedsByURL[la.feedURL]
+            targetContext.insert(copied)
+            existingArticleKeys.insert(scopedKey)
+            migratedArticleCount += 1
+        }
+
+        var existingBookmarkIDs: Set<UUID> = []
+        if let existingBookmarks = try? targetContext.fetch(FetchDescriptor<BookmarkItem>(predicate: #Predicate { $0.profileID == pid })) {
+            existingBookmarkIDs = Set(existingBookmarks.map(\.id))
+        }
+        var migratedBookmarkCount = 0
+        for lb in snapshot.bookmarks {
+            if existingBookmarkIDs.contains(lb.id) { continue }
+            let copied = BookmarkItem(
+                id: lb.id,
+                url: lb.url,
+                title: lb.title,
+                sourceName: lb.sourceName,
+                snippetText: lb.snippetText,
+                note: lb.note,
+                tags: BookmarkTagCodec.decode(lb.tagsStorage),
+                imageURL: lb.imageURL,
+                cachedContentHTML: lb.cachedContentHTML,
+                createdAt: lb.createdAt,
+                profileID: pid
+            )
+            targetContext.insert(copied)
+            existingBookmarkIDs.insert(lb.id)
+            migratedBookmarkCount += 1
+        }
+
+        do {
+            if migratedFeedCount > 0 || migratedArticleCount > 0 || migratedBookmarkCount > 0 {
+                try targetContext.save()
+            }
+            Self.archiveLegacyStore(legacyURL, to: archiveDirectory)
+            Self.logger.info("Migrated legacy store for profile \(pid, privacy: .public): \(migratedFeedCount) feeds, \(migratedArticleCount) articles, \(migratedBookmarkCount) bookmarks.")
+        } catch {
+            Self.logger.error("Failed saving migrated data for profile \(pid, privacy: .public): \(error.localizedDescription, privacy: .public). Keeping legacy store intact.")
+        }
+    }
+
+    private static func archiveLegacyStore(_ legacyURL: URL, to backupDirectory: URL) {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: backupDirectory, withIntermediateDirectories: true)
+        let stamp = String(Int(Date().timeIntervalSince1970))
+        for suffix in ["", "-wal", "-shm"] {
+            let src = URL(fileURLWithPath: legacyURL.path + suffix)
+            guard fm.fileExists(atPath: src.path) else { continue }
+            var dest = backupDirectory.appendingPathComponent(src.lastPathComponent)
+            if fm.fileExists(atPath: dest.path) {
+                dest = backupDirectory.appendingPathComponent("\(stamp)-\(src.lastPathComponent)")
+            }
+            try? fm.moveItem(at: src, to: dest)
         }
     }
 
@@ -562,7 +860,10 @@ final class ProfileManager {
         }
 
         if let pinQuery = AppSettings.launchValue("--sim-pin-feed", in: args) {
-            let feeds = (try? activeContainer.mainContext.fetch(FetchDescriptor<Feed>(sortBy: [SortDescriptor(\.title)]))) ?? []
+            let pid = activeProfile.id
+            let feeds = (try? sharedContainer.mainContext.fetch(
+                FetchDescriptor<Feed>(predicate: #Predicate { $0.profileID == pid }, sortBy: [SortDescriptor(\.title)])
+            )) ?? []
             if let match = feeds.first(where: {
                 $0.title.localizedCaseInsensitiveContains(pinQuery) || $0.feedURL.localizedCaseInsensitiveContains(pinQuery)
             }), !isFeedPinned(match.feedURL) {
@@ -582,6 +883,10 @@ final class ProfileManager {
 
         if args.contains("--sim-open-profiles") {
             presentedSheetMode = .manage
+        }
+
+        if args.contains("--sim-open-onboarding") {
+            isShowingOnboarding = true
         }
     }
 
@@ -652,8 +957,9 @@ final class ProfileManager {
         let title = parts.count > 1 && !parts[1].isEmpty ? parts[1] : rawURL
         let folder = parts.count > 2 && !parts[2].isEmpty ? parts[2] : nil
 
-        let context = activeContainer.mainContext
-        var descriptor = FetchDescriptor<Feed>(predicate: #Predicate { $0.feedURL == rawURL })
+        let pid = activeProfile.id
+        let context = sharedContainer.mainContext
+        var descriptor = FetchDescriptor<Feed>(predicate: #Predicate { $0.profileID == pid && $0.feedURL == rawURL })
         descriptor.fetchLimit = 1
         if let existing = try? context.fetch(descriptor), !existing.isEmpty {
             return
@@ -667,7 +973,8 @@ final class ProfileManager {
                 return "\(scheme)://\(host)"
             },
             folderName: folder,
-            preferExtensionBrowser: true
+            preferExtensionBrowser: true,
+            profileID: pid
         )
         feed.lastUpdated = Date()
         context.insert(feed)
@@ -692,13 +999,14 @@ final class ProfileManager {
         for (index, item) in samples.enumerated() {
             let article = Article(
                 feedURL: rawURL,
-                guid: "sim-\(activeProfile.id)-\(index)",
+                guid: "sim-\(pid)-\(index)",
                 title: item.0,
                 link: item.2,
                 author: title,
                 summary: item.1,
                 contentHTML: "<p>\(item.1)</p>",
-                publishedAt: now.addingTimeInterval(item.3)
+                publishedAt: now.addingTimeInterval(item.3),
+                profileID: pid
             )
             article.feed = feed
             context.insert(article)

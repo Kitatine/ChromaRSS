@@ -29,7 +29,12 @@ struct FeedPropertiesSheet: View {
     @Environment(\.chromaAccent) private var accent
     @Environment(ProfileManager.self) private var profileManager
     @Environment(FeedSyncService.self) private var sync
-    @Query(sort: \Feed.title) private var allFeeds: [Feed]
+    @Query(sort: \Feed.title) private var rawAllFeeds: [Feed]
+
+    private var allFeeds: [Feed] {
+        let pid = feed.profileID
+        return rawAllFeeds.filter { $0.profileID == pid }
+    }
 
     @State private var titleInput = ""
     @State private var selectedFolder: String?
@@ -253,6 +258,22 @@ struct FeedPropertiesSheet: View {
                     statPill(label: "Updated", value: CompactDateFormatter.relativeString(from: updated))
                 }
             }
+
+            if let lastErr = sync.errorMessage(for: feed) {
+                HStack(alignment: .top, spacing: ChromaSpacing.xs) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(ChromaPalette.coral)
+                    Text("Last refresh failed: \(lastErr)")
+                        .font(.caption)
+                        .foregroundStyle(ChromaPalette.coral)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, ChromaSpacing.s)
+                .padding(.vertical, 8)
+                .background(ChromaPalette.coral.opacity(0.10), in: RoundedRectangle(cornerRadius: ChromaRadius.m))
+            }
         }
         .padding(ChromaSpacing.m)
         .chromaCardSurface(theme: theme, cornerRadius: ChromaRadius.l)
@@ -461,7 +482,12 @@ struct ChooseFeedFolderSheet: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.chromaTheme) private var theme
     @Environment(\.chromaAccent) private var accent
-    @Query(sort: \Feed.title) private var allFeeds: [Feed]
+    @Query(sort: \Feed.title) private var rawAllFeeds: [Feed]
+
+    private var allFeeds: [Feed] {
+        let pid = feed.profileID
+        return rawAllFeeds.filter { $0.profileID == pid }
+    }
 
     @State private var newFolderName = ""
 
