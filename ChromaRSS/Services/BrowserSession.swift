@@ -87,11 +87,19 @@ final class BrowserTabAdapter: NSObject, WKWebExtensionTab, WKNavigationDelegate
     private(set) var webView: WKWebView
     private(set) var title: String = ""
     private(set) var url: URL?
+    private(set) var pendingURL: URL?
     private(set) var isLoading = false
     private(set) var progress: Double = 0
     private(set) var canGoBack = false
     private(set) var canGoForward = false
     private static let logger = Logger(subsystem: "com.kitawu.ChromaRSS", category: "ReaderWebView")
+
+    var effectiveURL: URL? {
+        if let url, url.absoluteString != "about:blank" {
+            return url
+        }
+        return pendingURL ?? url
+    }
 
     private(set) var isExtensionPage: Bool
     private(set) var loadError: String?
@@ -104,6 +112,7 @@ final class BrowserTabAdapter: NSObject, WKWebExtensionTab, WKNavigationDelegate
         self.session = session
         let ext = initialURL?.scheme == "webkit-extension"
         self.isExtensionPage = ext
+        self.pendingURL = initialURL
         self.webView = BrowserTabAdapter.makeWebView(session: session, forExtensionURL: initialURL)
         super.init()
         attach(webView)
@@ -118,9 +127,10 @@ final class BrowserTabAdapter: NSObject, WKWebExtensionTab, WKNavigationDelegate
         }
     }
 
-    init(session: BrowserSession, popupConfiguration: WKWebViewConfiguration) {
+    init(session: BrowserSession, popupConfiguration: WKWebViewConfiguration, initialURL: URL? = nil) {
         self.session = session
         self.isExtensionPage = false
+        self.pendingURL = initialURL
         let wv = ChromaWebView(frame: .zero, configuration: popupConfiguration)
         wv.allowsBackForwardNavigationGestures = true
         wv.isInspectable = true
@@ -176,6 +186,9 @@ final class BrowserTabAdapter: NSObject, WKWebExtensionTab, WKNavigationDelegate
         if webView.isLoading != isLoading { changed.insert(.loading) }
         title = newTitle
         url = webView.url
+        if let committed = webView.url, committed.absoluteString != "about:blank" {
+            pendingURL = nil
+        }
         isLoading = webView.isLoading
         progress = webView.estimatedProgress
         canGoBack = webView.canGoBack
@@ -187,6 +200,7 @@ final class BrowserTabAdapter: NSObject, WKWebExtensionTab, WKNavigationDelegate
 
     func load(_ url: URL) {
         loadError = nil
+        pendingURL = url
         session?.selectedText = ""
         let wantsExtension = url.scheme == "webkit-extension"
         if wantsExtension != isExtensionPage, let session {
@@ -236,6 +250,9 @@ final class BrowserTabAdapter: NSObject, WKWebExtensionTab, WKNavigationDelegate
             load(url)
             return .cancel
         }
+        if isMain, scheme == "http" || scheme == "https" {
+            pendingURL = url
+        }
         return .allow
     }
 
@@ -245,6 +262,10 @@ final class BrowserTabAdapter: NSObject, WKWebExtensionTab, WKNavigationDelegate
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         loadError = nil
+        if let committed = webView.url, committed.absoluteString != "about:blank" {
+            url = committed
+            pendingURL = nil
+        }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
@@ -283,7 +304,8 @@ final class BrowserTabAdapter: NSObject, WKWebExtensionTab, WKNavigationDelegate
             return nil
         }
         if let session {
-            let popupTab = session.openPopupTab(configuration: configuration)
+            let popupURL = navigationAction.request.url.flatMap { $0.absoluteString == "about:blank" ? nil : $0 }
+            let popupTab = session.openPopupTab(configuration: configuration, initialURL: popupURL)
             return popupTab.webView
         }
         return nil
@@ -459,8 +481,8 @@ final class BrowserSession {
     }
 
     @discardableResult
-    func openPopupTab(configuration: WKWebViewConfiguration) -> BrowserTabAdapter {
-        let tab = BrowserTabAdapter(session: self, popupConfiguration: configuration)
+    func openPopupTab(configuration: WKWebViewConfiguration, initialURL: URL? = nil) -> BrowserTabAdapter {
+        let tab = BrowserTabAdapter(session: self, popupConfiguration: configuration, initialURL: initialURL)
         tabs.append(tab)
         manager.controller.didOpenTab(tab)
         select(tab)

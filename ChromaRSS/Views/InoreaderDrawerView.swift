@@ -1,15 +1,16 @@
 import SwiftUI
 import SwiftData
 import UniformTypeIdentifiers
+import ChromaRSSCore
 
 /// Inoreader-inspired slide-out sidebar drawer with profile switcher, smart streams,
 /// pinned feeds, collapsible folder accordions, and right-swipe 6-action feed controls.
 struct InoreaderDrawerView: View {
+    let profileID: String
     @Binding var selection: WorkspaceSidebarItem
     @Binding var isPresented: Bool
     var onSelectTab: (String) -> Void
-    var isRowSwipeActive: Binding<Bool> = .constant(false)
-    var hasExpandedActions: Binding<Bool> = .constant(false)
+    var gestureGate: DrawerGestureGate? = nil
 
     @Environment(\.modelContext) private var modelContext
     @Environment(\.chromaTheme) private var theme
@@ -20,17 +21,32 @@ struct InoreaderDrawerView: View {
     @Environment(ExtensionManager.self) private var manager
     @Environment(FeedSyncService.self) private var sync
 
-    @Query(sort: \Feed.title) private var feeds: [Feed]
-    @Query(sort: \Article.sortDate, order: .reverse) private var allArticles: [Article]
-    @Query(sort: \BookmarkItem.createdAt, order: .reverse) private var bookmarks: [BookmarkItem]
+    @Query private var feeds: [Feed]
+    @Query private var allArticles: [Article]
+    @Query private var bookmarks: [BookmarkItem]
+
+    init(
+        profileID: String = FeedProfile.defaultID,
+        selection: Binding<WorkspaceSidebarItem>,
+        isPresented: Binding<Bool>,
+        onSelectTab: @escaping (String) -> Void,
+        gestureGate: DrawerGestureGate? = nil
+    ) {
+        self.profileID = profileID
+        self._selection = selection
+        self._isPresented = isPresented
+        self.onSelectTab = onSelectTab
+        self.gestureGate = gestureGate
+        let pid = profileID
+        _feeds = Query(filter: #Predicate { $0.profileID == pid }, sort: \Feed.title)
+        _allArticles = Query(filter: #Predicate { $0.profileID == pid }, sort: \Article.sortDate, order: .reverse)
+        _bookmarks = Query(filter: #Predicate { $0.profileID == pid }, sort: \BookmarkItem.createdAt, order: .reverse)
+    }
 
     @State private var isProfileDropdownOpen = false
     @State private var collapsedFolders: Set<String> = []
     @State private var isEditingFeeds = false
     @State private var expandedActionFeedURL: String?
-    @State private var draggingFeedURL: String?
-    @State private var dragFeedOffset: CGFloat = 0
-    @State private var suppressRowTapUntil: Date = .distantPast
     @State private var draggedFolder: String?
 
     @State private var showAddFeed = false
@@ -262,7 +278,7 @@ struct InoreaderDrawerView: View {
                     expandedActionFeedURL = match.feedURL
                 }
             }
-            hasExpandedActions.wrappedValue = (expandedActionFeedURL != nil)
+            gestureGate?.hasExpandedActions = (expandedActionFeedURL != nil)
             if let propQuery = AppSettings.launchValue("--sim-open-feed-properties"),
                let match = feeds.first(where: {
                    $0.title.localizedCaseInsensitiveContains(propQuery) || $0.feedURL.localizedCaseInsensitiveContains(propQuery)
@@ -274,7 +290,7 @@ struct InoreaderDrawerView: View {
             }
         }
         .onChange(of: expandedActionFeedURL) { _, newValue in
-            hasExpandedActions.wrappedValue = (newValue != nil)
+            gestureGate?.hasExpandedActions = (newValue != nil)
         }
     }
 
@@ -738,220 +754,110 @@ struct InoreaderDrawerView: View {
     ) -> some View {
         let isSelected = selection == .feed(feed.feedURL)
         let isActionsOpen = expandedActionFeedURL == rowKey
-        let isDraggingThis = draggingFeedURL == rowKey
-        let currentOffset = isDraggingThis ? dragFeedOffset : 0
 
-        return VStack(spacing: 0) {
-            ZStack(alignment: .leading) {
-                if currentOffset > 6 {
-                    HStack(spacing: 4) {
-                        Image(systemName: "ellipsis.circle.fill")
-                        Text("Actions")
-                    }
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(accent.color)
-                    .padding(.leading, 12)
-                    .opacity(min(1.0, Double(currentOffset / 34.0)))
+        return DrawerFeedRowView(
+            feed: feed,
+            unreadCount: unreadCount,
+            unreadLabel: unreadCount > 0 ? formattedCount(unreadCount) : nil,
+            isSelected: isSelected,
+            isActionsOpen: isActionsOpen,
+            isEditingFeeds: isEditingFeeds,
+            showPinBadge: showPinBadge,
+            isDark: isDark,
+            accentColor: accent.color,
+            gestureGate: gestureGate,
+            onSelect: {
+                selectAndClose(.feed(feed.feedURL))
+            },
+            onToggleActions: {
+                withAnimation(.snappy(duration: 0.22)) {
+                    expandedActionFeedURL = isActionsOpen ? nil : rowKey
                 }
-
-                HStack(spacing: 0) {
-                    Rectangle()
-                        .fill(isSelected ? accent.color : Color.clear)
-                        .frame(width: 4)
-
-                    HStack(spacing: ChromaSpacing.s) {
-                        if isEditingFeeds {
-                            Button(role: .destructive) {
-                                pendingUnfollowFeed = feed
-                            } label: {
-                                Image(systemName: "minus.circle.fill")
-                                    .font(.body)
-                                    .foregroundStyle(ChromaPalette.coral)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Unfollow \(feed.title)")
-                        }
-
-                        Button {
-                            guard draggingFeedURL == nil, Date() >= suppressRowTapUntil else { return }
-                            if isActionsOpen {
-                                withAnimation(.snappy(duration: 0.2)) {
-                                    expandedActionFeedURL = nil
-                                }
-                                return
-                            }
-                            selectAndClose(.feed(feed.feedURL))
-                        } label: {
-                            HStack(spacing: ChromaSpacing.s) {
-                                FeedAvatarView(
-                                    title: feed.title,
-                                    siteURL: feed.siteURL,
-                                    feedURL: feed.feedURL,
-                                    iconURL: feed.iconURL,
-                                    size: 26
-                                )
-                                Text(feed.title)
-                                    .font(.subheadline.weight(isSelected ? .semibold : .regular))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-
-                                if showPinBadge {
-                                    Image(systemName: "pin.fill")
-                                        .font(.caption2)
-                                        .foregroundStyle(ChromaPalette.starAmber)
-                                }
-
-                                Spacer(minLength: 0)
-
-                                if unreadCount > 0 {
-                                    Text(formattedCount(unreadCount))
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(accent.color)
-                                }
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-
-                        if isEditingFeeds || isActionsOpen {
-                            Button {
-                                withAnimation(.snappy(duration: 0.22)) {
-                                    expandedActionFeedURL = isActionsOpen ? nil : rowKey
-                                }
-                            } label: {
-                                Image(systemName: isActionsOpen ? "xmark.circle.fill" : "ellipsis.circle")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(isActionsOpen ? "Close Feed Actions" : "Show Feed Actions")
-                        }
-                    }
-                    .padding(.leading, showPinBadge || isEditingFeeds ? 18 : 22)
-                    .padding(.trailing, ChromaSpacing.m)
-                    .padding(.vertical, 9)
+            },
+            onCloseActions: {
+                withAnimation(.snappy(duration: 0.2)) {
+                    expandedActionFeedURL = nil
                 }
-                .background(
-                    isActionsOpen
-                        ? accent.color.opacity(isDark ? 0.18 : 0.12)
-                        : (isSelected ? accent.color.opacity(isDark ? 0.16 : 0.11) : Color.clear)
-                )
-                .offset(x: currentOffset)
-            }
-            .contentShape(Rectangle())
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 22, coordinateSpace: .local)
-                    .onChanged { value in
-                        let dx = value.translation.width
-                        let dy = value.translation.height
-                        guard abs(dx) > 22, abs(dx) > abs(dy) * 2.0, abs(dy) < 36 else { return }
-                        isRowSwipeActive.wrappedValue = true
-                        suppressRowTapUntil = Date().addingTimeInterval(0.45)
-                        draggingFeedURL = rowKey
-                        let effective = abs(dx) - 22
-                        dragFeedOffset = dx > 0 ? min(52, effective * 0.55) : max(-52, -effective * 0.55)
-                    }
-                    .onEnded { value in
-                        let dx = value.translation.width
-                        let dy = value.translation.height
-                        let isHorizontal = abs(dx) > abs(dy) * 2.0 && abs(dy) < 48
-                        let wasOpen = (expandedActionFeedURL == rowKey)
-                        let commitDistance: CGFloat = wasOpen ? 52 : 72
-                        withAnimation(.snappy(duration: 0.24)) {
-                            if isHorizontal && abs(dx) >= commitDistance {
-                                suppressRowTapUntil = Date().addingTimeInterval(0.45)
-                                expandedActionFeedURL = wasOpen ? nil : rowKey
-                            }
-                            dragFeedOffset = 0
-                            draggingFeedURL = nil
-                        }
-                        Task { @MainActor in
-                            try? await Task.sleep(for: .milliseconds(120))
-                            if draggingFeedURL == nil {
-                                isRowSwipeActive.wrappedValue = false
-                            }
-                        }
-                    }
-            )
-            .contextMenu {
+            },
+            onRequestUnfollow: {
+                pendingUnfollowFeed = feed
+            },
+            contextMenu: {
                 feedContextMenu(feed)
-            }
-
-            if isActionsOpen {
+            },
+            actionTray: {
                 feedActionTray(for: feed)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
             }
-        }
+        )
     }
 
     private func feedActionTray(for feed: Feed) -> some View {
         let isPinned = profileManager.isFeedPinned(feed.feedURL)
-        let columns = [
-            GridItem(.flexible(), spacing: 8),
-            GridItem(.flexible(), spacing: 8),
-            GridItem(.flexible(), spacing: 8)
-        ]
 
-        return LazyVGrid(columns: columns, spacing: 8) {
-            trayActionButton(
-                title: isPinned ? "Unpin" : "Pin",
-                systemImage: isPinned ? "pin.slash.fill" : "pin.fill",
-                tint: isPinned ? ChromaPalette.starAmber : accent.color
-            ) {
-                withAnimation(.snappy(duration: 0.22)) {
-                    profileManager.togglePin(feedURL: feed.feedURL)
+        return VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                trayActionButton(
+                    title: isPinned ? "Unpin" : "Pin",
+                    systemImage: isPinned ? "pin.slash.fill" : "pin.fill",
+                    tint: isPinned ? ChromaPalette.starAmber : accent.color
+                ) {
+                    withAnimation(.snappy(duration: 0.22)) {
+                        profileManager.togglePin(feedURL: feed.feedURL)
+                        expandedActionFeedURL = nil
+                    }
+                    showToast(isPinned ? "Unpinned \(feed.title)" : "Pinned to top")
+                }
+
+                trayActionButton(
+                    title: "Folders",
+                    systemImage: "folder.badge.gearshape",
+                    tint: accent.color
+                ) {
                     expandedActionFeedURL = nil
+                    chooseFolderFeed = feed
                 }
-                showToast(isPinned ? "Unpinned \(feed.title)" : "Pinned to top")
-            }
 
-            trayActionButton(
-                title: "Folders",
-                systemImage: "folder.badge.gearshape",
-                tint: accent.color
-            ) {
-                expandedActionFeedURL = nil
-                chooseFolderFeed = feed
-            }
-
-            trayActionButton(
-                title: "Properties",
-                systemImage: "info.circle",
-                tint: accent.color
-            ) {
-                expandedActionFeedURL = nil
-                propertiesFeed = feed
-            }
-
-            trayActionButton(
-                title: "Copy URL",
-                systemImage: "doc.on.doc",
-                tint: ChromaPalette.teal
-            ) {
-                ChromaClipboard.copy(feed.feedURL)
-                withAnimation(.snappy(duration: 0.2)) {
+                trayActionButton(
+                    title: "Properties",
+                    systemImage: "info.circle",
+                    tint: accent.color
+                ) {
                     expandedActionFeedURL = nil
+                    propertiesFeed = feed
                 }
-                showToast("Copied RSS URL")
             }
 
-            if let shareURL = URL(string: feed.feedURL) {
-                ShareLink(item: shareURL, subject: Text(feed.title)) {
-                    trayActionLabel(title: "Share", systemImage: "square.and.arrow.up", tint: ChromaPalette.emerald)
+            HStack(spacing: 8) {
+                trayActionButton(
+                    title: "Copy URL",
+                    systemImage: "doc.on.doc",
+                    tint: ChromaPalette.teal
+                ) {
+                    ChromaClipboard.copy(feed.feedURL)
+                    withAnimation(.snappy(duration: 0.2)) {
+                        expandedActionFeedURL = nil
+                    }
+                    showToast("Copied RSS URL")
                 }
-                .buttonStyle(.plain)
-            } else {
-                trayActionButton(title: "Share", systemImage: "square.and.arrow.up", tint: .secondary) {}
-                    .disabled(true)
-            }
 
-            trayActionButton(
-                title: "Unfollow",
-                systemImage: "trash",
-                tint: ChromaPalette.coral
-            ) {
-                expandedActionFeedURL = nil
-                pendingUnfollowFeed = feed
+                if let shareURL = URL(string: feed.feedURL) {
+                    ShareLink(item: shareURL, subject: Text(feed.title)) {
+                        trayActionLabel(title: "Share", systemImage: "square.and.arrow.up", tint: ChromaPalette.emerald)
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    trayActionButton(title: "Share", systemImage: "square.and.arrow.up", tint: .secondary) {}
+                        .disabled(true)
+                }
+
+                trayActionButton(
+                    title: "Unfollow",
+                    systemImage: "trash",
+                    tint: ChromaPalette.coral
+                ) {
+                    expandedActionFeedURL = nil
+                    pendingUnfollowFeed = feed
+                }
             }
         }
         .padding(.horizontal, ChromaSpacing.m)
@@ -1111,6 +1017,184 @@ struct InoreaderDrawerView: View {
 
     private func formattedCount(_ value: Int) -> String {
         value > 999 ? "1000+" : "\(value)"
+    }
+}
+
+/// Isolated row owning its own `@GestureState` drag offset so swiping never re-renders the entire drawer.
+private struct DrawerFeedRowView<MenuContent: View, TrayContent: View>: View {
+    let feed: Feed
+    let unreadCount: Int
+    let unreadLabel: String?
+    let isSelected: Bool
+    let isActionsOpen: Bool
+    let isEditingFeeds: Bool
+    let showPinBadge: Bool
+    let isDark: Bool
+    let accentColor: Color
+    let gestureGate: DrawerGestureGate?
+    let onSelect: () -> Void
+    let onToggleActions: () -> Void
+    let onCloseActions: () -> Void
+    let onRequestUnfollow: () -> Void
+    @ViewBuilder let contextMenu: () -> MenuContent
+    @ViewBuilder let actionTray: () -> TrayContent
+
+    @GestureState private var dragOffset: CGFloat = 0
+    @State private var suppressTapUntil: Date = .distantPast
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ZStack {
+                if dragOffset > 6 {
+                    HStack {
+                        swipeHint
+                            .padding(.leading, 12)
+                            .opacity(min(1.0, Double(dragOffset / 30.0)))
+                        Spacer()
+                    }
+                } else if dragOffset < -6 {
+                    HStack {
+                        Spacer()
+                        swipeHint
+                            .padding(.trailing, 12)
+                            .opacity(min(1.0, Double(-dragOffset / 30.0)))
+                    }
+                }
+
+                HStack(spacing: 0) {
+                    Rectangle()
+                        .fill(isSelected ? accentColor : Color.clear)
+                        .frame(width: 4)
+
+                    HStack(spacing: ChromaSpacing.s) {
+                        if isEditingFeeds {
+                            Button(role: .destructive, action: onRequestUnfollow) {
+                                Image(systemName: "minus.circle.fill")
+                                    .font(.body)
+                                    .foregroundStyle(ChromaPalette.coral)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Unfollow \(feed.title)")
+                        }
+
+                        Button {
+                            guard dragOffset == 0, Date() >= suppressTapUntil else { return }
+                            if isActionsOpen {
+                                onCloseActions()
+                                return
+                            }
+                            onSelect()
+                        } label: {
+                            HStack(spacing: ChromaSpacing.s) {
+                                FeedAvatarView(
+                                    title: feed.title,
+                                    siteURL: feed.siteURL,
+                                    feedURL: feed.feedURL,
+                                    iconURL: feed.iconURL,
+                                    size: 26
+                                )
+                                Text(feed.title)
+                                    .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+
+                                if showPinBadge {
+                                    Image(systemName: "pin.fill")
+                                        .font(.caption2)
+                                        .foregroundStyle(ChromaPalette.starAmber)
+                                }
+
+                                Spacer(minLength: 0)
+
+                                if let unreadLabel {
+                                    Text(unreadLabel)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(accentColor)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        if isEditingFeeds || isActionsOpen {
+                            Button(action: onToggleActions) {
+                                Image(systemName: isActionsOpen ? "xmark.circle.fill" : "ellipsis.circle")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(isActionsOpen ? "Close Feed Actions" : "Show Feed Actions")
+                        }
+                    }
+                    .padding(.leading, showPinBadge || isEditingFeeds ? 18 : 22)
+                    .padding(.trailing, ChromaSpacing.m)
+                    .padding(.vertical, 9)
+                }
+                .background(
+                    isActionsOpen
+                        ? accentColor.opacity(isDark ? 0.18 : 0.12)
+                        : (isSelected ? accentColor.opacity(isDark ? 0.16 : 0.11) : Color.clear)
+                )
+                .offset(x: dragOffset)
+            }
+            .contentShape(Rectangle())
+            .contextMenu { contextMenu() }
+
+            if isActionsOpen {
+                actionTray()
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .contentShape(Rectangle())
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 12, coordinateSpace: .local)
+                .updating($dragOffset) { value, state, _ in
+                    guard let offset = FeedRowSwipePolicy.horizontalOffset(
+                        dx: Double(value.translation.width),
+                        dy: Double(value.translation.height)
+                    ) else {
+                        return
+                    }
+                    state = CGFloat(offset)
+                    Task { @MainActor in
+                        gestureGate?.isRowSwipeActive = true
+                    }
+                }
+                .onEnded { value in
+                    let dx = Double(value.translation.width)
+                    let dy = Double(value.translation.height)
+                    let predictedDX = Double(value.predictedEndTranslation.width)
+                    if FeedRowSwipePolicy.shouldToggleActions(
+                        dx: dx,
+                        dy: dy,
+                        predictedDX: predictedDX,
+                        isCurrentlyOpen: isActionsOpen
+                    ) {
+                        suppressTapUntil = Date().addingTimeInterval(0.35)
+                        onToggleActions()
+                    }
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(100))
+                        if dragOffset == 0 {
+                            gestureGate?.isRowSwipeActive = false
+                        }
+                    }
+                }
+        )
+        .onChange(of: dragOffset) { _, newValue in
+            if newValue == 0 {
+                gestureGate?.isRowSwipeActive = false
+            }
+        }
+    }
+
+    private var swipeHint: some View {
+        HStack(spacing: 4) {
+            Image(systemName: isActionsOpen ? "xmark.circle.fill" : "ellipsis.circle.fill")
+            Text(isActionsOpen ? "Close" : "Actions")
+        }
+        .font(.caption2.weight(.semibold))
+        .foregroundStyle(isActionsOpen ? Color.secondary : accentColor)
     }
 }
 

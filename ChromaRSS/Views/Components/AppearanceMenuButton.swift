@@ -88,5 +88,6 @@ struct FilterPillBar: View {
             .padding(.horizontal, ChromaSpacing.m)
             .padding(.vertical, ChromaSpacing.xs)
         }
+        .clipped()
     }
 }

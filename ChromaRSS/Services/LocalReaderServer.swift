@@ -494,6 +494,8 @@ enum NativeReaderHTMLBuilder {
               letter-spacing: -0.015em;
               margin: 0 0 10px;
               color: var(--fg);
+              overflow-wrap: anywhere;
+              word-break: break-word;
             }
             .chroma-meta {
               font-size: 13px;

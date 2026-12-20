@@ -2,6 +2,8 @@ import SwiftUI
 import WebKit
 
 struct ExtensionManagerView: View {
+    var embedsNavigationStack: Bool = true
+
     @Environment(ExtensionManager.self) private var manager
     @Environment(\.chromaTheme) private var theme
     @State private var showInstall = false
@@ -9,8 +11,17 @@ struct ExtensionManagerView: View {
     @State private var installError: String?
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
+        if embedsNavigationStack {
+            NavigationStack {
+                managerContent
+            }
+        } else {
+            managerContent
+        }
+    }
+
+    private var managerContent: some View {
+        ScrollView {
                 VStack(alignment: .leading, spacing: ChromaSpacing.l) {
                     heroBanner
 
@@ -54,6 +65,17 @@ struct ExtensionManagerView: View {
                                 description: Text("Install a Chrome .crx or .zip extension to run it inside ChromaRSS.")
                             )
                             .chromaCardSurface(theme: theme)
+                        } else if manager.records.count > 1 {
+                            FoldAwareCardGrid(
+                                baseSpacing: ChromaSpacing.s,
+                                rowSpacing: ChromaSpacing.s,
+                                minTwoColumnWidth: 620,
+                                uniformRowHeights: false
+                            ) {
+                                ForEach(manager.records) { record in
+                                    ExtensionCardRow(record: record)
+                                }
+                            }
                         } else {
                             ForEach(manager.records) { record in
                                 ExtensionCardRow(record: record)
@@ -62,7 +84,7 @@ struct ExtensionManagerView: View {
                     }
                 }
                 .padding(ChromaSpacing.m)
-                .frame(maxWidth: 720)
+                .frame(maxWidth: 960)
                 .frame(maxWidth: .infinity)
             }
             .chromaCanvasBackground()
@@ -74,7 +96,6 @@ struct ExtensionManagerView: View {
                 }
             }
             .sheet(isPresented: $showInstall) { InstallExtensionSheet() }
-        }
     }
 
     private var heroBanner: some View {

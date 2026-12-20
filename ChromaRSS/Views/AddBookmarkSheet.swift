@@ -25,8 +25,18 @@ struct AddBookmarkSheet: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.chromaTheme) private var theme
     @Environment(\.chromaAccent) private var accent
+    @Environment(ProfileManager.self) private var profileManager
 
-    @Query(sort: \BookmarkItem.createdAt, order: .reverse) private var allBookmarks: [BookmarkItem]
+    @Query(sort: \BookmarkItem.createdAt, order: .reverse) private var rawAllBookmarks: [BookmarkItem]
+
+    private var activeProfileID: String {
+        existingBookmark?.profileID ?? draft.linkedArticle?.profileID ?? profileManager.activeProfileID
+    }
+
+    private var allBookmarks: [BookmarkItem] {
+        let pid = activeProfileID
+        return rawAllBookmarks.filter { $0.profileID == pid }
+    }
 
     @State private var urlText = ""
     @State private var titleText = ""
@@ -104,6 +114,8 @@ struct AddBookmarkSheet: View {
                     }
                 }
                 .padding(ChromaSpacing.m)
+                .frame(maxWidth: 640)
+                .frame(maxWidth: .infinity)
             }
             .chromaCanvasBackground()
             .navigationTitle(sheetTitle)
@@ -536,30 +548,96 @@ struct AddBookmarkSheet: View {
         let finalTags = BookmarkTagCodec.normalize(tags)
 
         let savedItem: BookmarkItem
+        let targetProfileID = activeProfileID
         if let existing = existingBookmark {
             existing.url = normalizedURLString
+            existing.canonicalURL = BookmarkMergeLogic.canonicalURLKey(for: normalizedURLString)
             existing.title = resolvedTitle
             existing.sourceName = resolvedSource
             existing.snippetText = trimmedSnippet
             existing.note = resolvedNote
             existing.tags = finalTags
             if let fetchedContentHTML {
-                existing.cachedContentHTML = fetchedContentHTML
+                existing.cachedContentHTML = BookmarkMergeLogic.pickBestHTML(
+                    existing: existing.cachedContentHTML,
+                    incoming: fetchedContentHTML
+                )
+            }
+
+            if trimmedSnippet == nil {
+                let others = QuickBookmarkHelper.findPageBookmarks(
+                    for: normalizedURLString,
+                    profileID: targetProfileID,
+                    in: modelContext
+                )
+                .filter { $0.id != existing.id }
+                for other in others {
+                    existing.tags = BookmarkMergeLogic.mergeTags(existing.tags, other.tags)
+                    existing.note = BookmarkMergeLogic.mergeNotes(existing.note, other.note)
+                    existing.title = BookmarkMergeLogic.pickBestTitle(existing: existing.title, incoming: other.title, url: normalizedURLString)
+                    if existing.sourceName?.nilIfEmpty == nil { existing.sourceName = other.sourceName?.nilIfEmpty }
+                    if existing.imageURL?.nilIfEmpty == nil { existing.imageURL = other.imageURL?.nilIfEmpty }
+                    existing.cachedContentHTML = BookmarkMergeLogic.pickBestHTML(
+                        existing: existing.cachedContentHTML,
+                        incoming: other.cachedContentHTML
+                    )
+                    if other.createdAt > existing.createdAt {
+                        existing.createdAt = other.createdAt
+                    }
+                    modelContext.delete(other)
+                }
             }
             savedItem = existing
+        } else if let trimmedSnippet {
+            if let existingSnippet = QuickBookmarkHelper.findSnippetBookmark(
+                for: normalizedURLString,
+                snippetText: trimmedSnippet,
+                profileID: targetProfileID,
+                in: modelContext
+            ) {
+                existingSnippet.title = BookmarkMergeLogic.pickBestTitle(
+                    existing: existingSnippet.title,
+                    incoming: resolvedTitle,
+                    url: normalizedURLString
+                )
+                existingSnippet.sourceName = resolvedSource ?? existingSnippet.sourceName
+                existingSnippet.note = BookmarkMergeLogic.mergeNotes(existingSnippet.note, resolvedNote)
+                existingSnippet.tags = BookmarkMergeLogic.mergeTags(existingSnippet.tags, finalTags)
+                if existingSnippet.imageURL?.nilIfEmpty == nil { existingSnippet.imageURL = draft.imageURL }
+                existingSnippet.cachedContentHTML = BookmarkMergeLogic.pickBestHTML(
+                    existing: existingSnippet.cachedContentHTML,
+                    incoming: fetchedContentHTML ?? draft.cachedContentHTML
+                )
+                existingSnippet.createdAt = Date()
+                savedItem = existingSnippet
+            } else {
+                let item = BookmarkItem(
+                    url: normalizedURLString,
+                    title: resolvedTitle,
+                    sourceName: resolvedSource,
+                    snippetText: trimmedSnippet,
+                    note: resolvedNote,
+                    tags: finalTags,
+                    imageURL: draft.imageURL,
+                    cachedContentHTML: fetchedContentHTML ?? draft.cachedContentHTML,
+                    profileID: targetProfileID
+                )
+                modelContext.insert(item)
+                savedItem = item
+            }
         } else {
-            let item = BookmarkItem(
+            savedItem = QuickBookmarkHelper.upsertPageBookmark(
                 url: normalizedURLString,
                 title: resolvedTitle,
                 sourceName: resolvedSource,
-                snippetText: trimmedSnippet,
                 note: resolvedNote,
                 tags: finalTags,
                 imageURL: draft.imageURL,
-                cachedContentHTML: fetchedContentHTML ?? draft.cachedContentHTML
+                cachedContentHTML: fetchedContentHTML ?? draft.cachedContentHTML,
+                mergeExistingTags: true,
+                profileID: targetProfileID,
+                in: modelContext
             )
-            modelContext.insert(item)
-            savedItem = item
         }
 
         if let linkedArticle = draft.linkedArticle {

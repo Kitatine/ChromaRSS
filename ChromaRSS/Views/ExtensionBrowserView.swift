@@ -1,4 +1,5 @@
 import SwiftUI
+import SwiftData
 import WebKit
 import ChromaRSSCore
 
@@ -8,15 +9,19 @@ struct ExtensionBrowserView: View {
     var existingSession: BrowserSession? = nil
 
     @Environment(ExtensionManager.self) private var manager
+    @Environment(ProfileManager.self) private var profileManager
     @Environment(\.chromaTheme) private var theme
     @Environment(\.chromaSurfaceStyle) private var surfaceStyle
     @Environment(\.chromaAccent) private var accent
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.modelContext) private var modelContext
     @State private var session: BrowserSession?
     @State private var showTabs = false
     @State private var showSummary = false
     @State private var showReaderMode = false
     @State private var bookmarkDraft: BookmarkDraft?
+    @State private var editingBookmark: BookmarkItem?
+    @State private var copiedURL = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -57,6 +62,7 @@ struct ExtensionBrowserView: View {
             if newValue && !isEmbedded { dismiss() }
         }
         .sheet(item: $bookmarkDraft) { AddBookmarkSheet(draft: $0) }
+        .sheet(item: $editingBookmark) { AddBookmarkSheet(existingBookmark: $0) }
     }
 
     @ViewBuilder
@@ -157,22 +163,39 @@ struct ExtensionBrowserView: View {
 
                 // Floating URL / Title capsule
                 HStack(spacing: ChromaSpacing.xs) {
-                    Image(systemName: tab?.url?.scheme == "https" ? "lock.fill" : "globe")
+                    Image(systemName: (tab?.effectiveURL ?? target.url).scheme == "https" ? "lock.fill" : "globe")
                         .font(.caption)
-                        .foregroundStyle(tab?.url?.scheme == "https" ? ChromaPalette.emerald : .secondary)
+                        .foregroundStyle((tab?.effectiveURL ?? target.url).scheme == "https" ? ChromaPalette.emerald : .secondary)
                         .accessibilityHidden(true)
 
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text((tab?.title.isEmpty ?? true) ? target.title : (tab?.title ?? ""))
-                            .font(.caption.weight(.semibold))
-                            .lineLimit(1)
-                        Text(tab?.url?.host ?? target.url.host ?? "")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                    Button {
+                        copyActiveURL(tab?.effectiveURL ?? target.url)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text((tab?.title.isEmpty ?? true) ? target.title : (tab?.title ?? ""))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Text(tab?.effectiveURL?.host ?? target.url.host ?? "")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Copy current URL")
 
-                    Spacer(minLength: 0)
+                    Button {
+                        copyActiveURL(tab?.effectiveURL ?? target.url)
+                    } label: {
+                        Image(systemName: copiedURL ? "checkmark" : "doc.on.doc")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(copiedURL ? ChromaPalette.emerald : .secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Copy URL")
 
                     Button((tab?.isLoading ?? false) ? "Stop Loading" : "Reload Page",
                            systemImage: (tab?.isLoading ?? false) ? "xmark" : "arrow.clockwise") {
@@ -331,7 +354,12 @@ struct ExtensionBrowserView: View {
             Menu {
                 Button {
                     Task {
-                        let currentURL = tab?.url ?? target.url
+                        let currentURL = tab?.effectiveURL ?? target.url
+                        let targetProfileID = target.article?.profileID ?? profileManager.activeProfileID
+                        if let existing = QuickBookmarkHelper.findPageBookmark(for: currentURL.absoluteString, profileID: targetProfileID, in: modelContext) {
+                            editingBookmark = existing
+                            return
+                        }
                         let currentTitle = tab?.title.nilIfEmpty ?? target.title
                         let capturedHTML = await captureReadableHTML(tab: tab, url: currentURL, fallback: target.article?.contentHTML ?? target.article?.summary)
                         bookmarkDraft = BookmarkDraft(
@@ -363,7 +391,12 @@ struct ExtensionBrowserView: View {
             .accessibilityLabel("Bookmark Page or Snippet")
 
             Menu {
-                if let url = tab?.url ?? Optional(target.url) {
+                if let url = tab?.effectiveURL ?? Optional(target.url) {
+                    Button {
+                        copyActiveURL(url)
+                    } label: {
+                        Label("Copy Link URL", systemImage: "doc.on.doc")
+                    }
                     ShareLink(item: url) { Label("Share", systemImage: "square.and.arrow.up") }
                     Button { PlatformSupport.openExternalURL(url) } label: { Label("Open in Safari", systemImage: "safari") }
                     Button {
@@ -521,6 +554,15 @@ struct ExtensionBrowserView: View {
             isSnippetMode: true,
             linkedArticle: target.article
         )
+    }
+
+    private func copyActiveURL(_ url: URL) {
+        ChromaClipboard.copy(url.absoluteString)
+        copiedURL = true
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.4))
+            copiedURL = false
+        }
     }
 
     private func captureReadableHTML(tab: BrowserTabAdapter?, url: URL, fallback: String?) async -> String? {

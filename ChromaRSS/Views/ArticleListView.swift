@@ -18,7 +18,9 @@ struct ArticleListView: View {
 
     let scope: Scope
     let title: String
+    let profileID: String
     var selectedArticle: Binding<Article?>? = nil
+    var pushedArticle: Binding<Article?>? = nil
     var showEmptyStarterButton: Bool = false
     var enableGroupSwitcher: Bool = false
     var onOpenDrawer: (() -> Void)? = nil
@@ -32,8 +34,8 @@ struct ArticleListView: View {
     @Environment(AppSettings.self) private var settings
     @Environment(ProfileManager.self) private var profileManager
     @Query private var articles: [Article]
-    @Query(sort: \Feed.title) private var allFeeds: [Feed]
-    @Query(sort: \BookmarkItem.createdAt, order: .reverse) private var bookmarks: [BookmarkItem]
+    @Query private var allFeeds: [Feed]
+    @Query private var bookmarks: [BookmarkItem]
 
     @State private var search = ""
     @State private var filter: StreamFilter = .all
@@ -46,6 +48,8 @@ struct ArticleListView: View {
     @State private var bookmarkDraft: BookmarkDraft?
     @State private var editingQuickBookmark: BookmarkItem?
     @State private var quickBookmarkToast: QuickBookmarkToastState?
+    @State private var quickBookmarkSuggestedTags: [String] = []
+    @State private var quickBookmarkToastTask: Task<Void, Never>?
     @State private var showReadingHeatmap = false
     @State private var hasAppliedLaunchGroup = false
 
@@ -55,16 +59,12 @@ struct ArticleListView: View {
         let bookmark: BookmarkItem?
     }
 
-    private struct FeedResumeTarget {
-        let feedProgress: FeedReadingProgress
-        let article: Article
-        let articleProgress: ArticleReadingProgress?
-    }
-
     init(
         scope: Scope,
         title: String,
+        profileID: String = FeedProfile.defaultID,
         selectedArticle: Binding<Article?>? = nil,
+        pushedArticle: Binding<Article?>? = nil,
         showEmptyStarterButton: Bool = false,
         enableGroupSwitcher: Bool = false,
         onOpenDrawer: (() -> Void)? = nil,
@@ -72,20 +72,25 @@ struct ArticleListView: View {
     ) {
         self.scope = scope
         self.title = title
+        self.profileID = profileID
         self.selectedArticle = selectedArticle
+        self.pushedArticle = pushedArticle
         self.showEmptyStarterButton = showEmptyStarterButton
         self.enableGroupSwitcher = enableGroupSwitcher
         self.onOpenDrawer = onOpenDrawer
         self.onFeedDeleted = onFeedDeleted
+        let pid = profileID
         let sort = [SortDescriptor(\Article.sortDate, order: .reverse)]
         switch scope {
         case .all, .today, .folder, .unread:
-            _articles = Query(sort: sort)
+            _articles = Query(filter: #Predicate<Article> { $0.profileID == pid }, sort: sort)
         case .starred:
-            _articles = Query(filter: #Predicate<Article> { $0.isStarred }, sort: sort)
+            _articles = Query(filter: #Predicate<Article> { $0.profileID == pid && $0.isStarred }, sort: sort)
         case .feed(let url):
-            _articles = Query(filter: #Predicate<Article> { $0.feedURL == url }, sort: sort)
+            _articles = Query(filter: #Predicate<Article> { $0.profileID == pid && $0.feedURL == url }, sort: sort)
         }
+        _allFeeds = Query(filter: #Predicate<Feed> { $0.profileID == pid }, sort: \Feed.title)
+        _bookmarks = Query(filter: #Predicate<BookmarkItem> { $0.profileID == pid }, sort: \BookmarkItem.createdAt, order: .reverse)
     }
 
     private var activeGroupFeedURLs: Set<String>? {
@@ -152,17 +157,31 @@ struct ArticleListView: View {
     }
 
     var body: some View {
-        let _ = ReadingProgressStore.shared.revision
         let startOfToday = Calendar.current.startOfDay(for: Date())
         let scoped = computeScopedArticles(startOfToday: startOfToday)
         let unreadCount = scoped.reduce(0) { $0 + ($1.isRead ? 0 : 1) }
         let visible = computeVisibleArticles(from: scoped, startOfToday: startOfToday)
+        let feedsByURL: [String: FeedDisplayMeta] = Dictionary(
+            allFeeds.map { feed in
+                (feed.feedURL, FeedDisplayMeta(
+                    title: feed.title,
+                    folderName: feed.folderName,
+                    siteURL: feed.siteURL,
+                    iconURL: feed.iconURL
+                ))
+            },
+            uniquingKeysWith: { first, _ in first }
+        )
         let bookmarkedURLs = Set(
             bookmarks
                 .filter { !$0.isSnippet }
-                .map { $0.url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                .map { item in
+                    item.canonicalURL.isEmpty
+                        ? CanonicalURLCache.shared.key(for: item.url)
+                        : item.canonicalURL
+                }
+                .filter { !$0.isEmpty }
         )
-        let resumeTarget = resolveFeedResumeTarget(visibleArticles: visible)
 
         VStack(spacing: 0) {
             if enableGroupSwitcher && !allFeeds.isEmpty {
@@ -200,58 +219,50 @@ struct ArticleListView: View {
                 FilterPillBar(selection: $filter, unreadCount: unreadCount)
             }
 
-            if let err = sync.lastError {
-                HStack(spacing: ChromaSpacing.xs) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(ChromaPalette.coral)
-                    Text(err)
-                        .font(.caption)
-                        .foregroundStyle(.primary)
-                        .lineLimit(2)
-                    Spacer(minLength: 0)
-                    Button {
-                        sync.lastError = nil
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Dismiss Error")
-                }
-                .padding(.horizontal, ChromaSpacing.m)
-                .padding(.vertical, ChromaSpacing.xs)
-                .background(ChromaPalette.coral.opacity(0.12))
-            }
+            SyncErrorBannerHost()
 
             ScrollView {
                 if visible.isEmpty {
-                    emptyView(scopedIsEmpty: scoped.isEmpty)
-                        .padding(.top, 48)
+                    EmptyArticlesView(
+                        searchIsEmpty: search.isEmpty,
+                        showEmptyStarterButton: showEmptyStarterButton,
+                        scopedIsEmpty: scoped.isEmpty,
+                        isFeedScope: { if case .feed = scope { return true }; return false }(),
+                        profileID: profileID,
+                        onChoosePreset: { profileManager.isShowingOnboarding = true },
+                        onShowAddFeed: { showAddFeed = true },
+                        onAddStarterFeeds: {
+                            Task {
+                                await sync.addStarterFeeds(
+                                    preferExtensionBrowser: settings.defaultOpenInExtensionBrowser,
+                                    profileID: profileID,
+                                    in: modelContext
+                                )
+                            }
+                        },
+                        onRefresh: { Task { await refresh() } }
+                    )
+                    .padding(.top, 48)
                 } else {
                     LazyVStack(spacing: settings.streamLayout == .compact ? ChromaSpacing.xs : ChromaSpacing.s) {
-                        if let resumeTarget {
-                            continueReadingBanner(resumeTarget)
-                        }
+                        ContinueReadingBannerHost(
+                            scopeKey: activeProgressScopeKey,
+                            visibleArticles: visible,
+                            retention: settings.readingProgressRetention.timeInterval,
+                            onResume: { open($0) }
+                        )
 
-                        ForEach(visible) { article in
-                            let isBookmarked = isArticleBookmarked(article, in: bookmarkedURLs)
-                            Group {
-                                if settings.streamLayout == .cards {
-                                    HeroCardArticleView(
-                                        article: article,
-                                        isSelected: selectedArticle?.wrappedValue?.uniqueKey == article.uniqueKey,
-                                        isBookmarked: isBookmarked,
-                                        onOpen: { open(article) },
-                                        onToggleRead: { toggleReadState(for: article) },
-                                        onToggleStar: { quickToggleBookmark(for: article) }
-                                    )
-                                } else {
-                                    rowView(for: article, isBookmarked: isBookmarked)
-                                        .contentShape(Rectangle())
-                                        .onTapGesture { open(article) }
-                                        .accessibilityAddTraits(.isButton)
-                                }
-                            }
+                        ForEach(visible, id: \.uniqueKey) { article in
+                            ArticleStreamRow(
+                                article: article,
+                                feedMeta: feedsByURL[article.feedURL],
+                                layout: settings.streamLayout,
+                                isSelected: selectedArticle?.wrappedValue?.uniqueKey == article.uniqueKey,
+                                isBookmarked: isArticleBookmarked(article, in: bookmarkedURLs),
+                                onOpen: { open(article) },
+                                onToggleRead: { toggleReadState(for: article) },
+                                onToggleBookmark: { quickToggleBookmark(for: article) }
+                            )
                             .contextMenu { articleActions(article) }
                         }
                     }
@@ -267,29 +278,58 @@ struct ArticleListView: View {
         .refreshable { await refresh() }
         .toolbar {
             if let onOpenDrawer {
-                ToolbarItem(placement: .chromaLeading) {
-                    Button {
-                        onOpenDrawer()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "line.3.horizontal")
-                                .font(.subheadline.weight(.semibold))
-                            ProfileAvatarView(profile: profileManager.activeProfile, size: 22)
+                if #available(iOS 26.0, macOS 26.0, *) {
+                    ToolbarItem(placement: .chromaLeading) {
+                        Button {
+                            onOpenDrawer()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "line.3.horizontal")
+                                    .font(.subheadline.weight(.semibold))
+                                ProfileAvatarView(profile: profileManager.activeProfile, size: 22)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .chromaPillSurface(theme: theme, isSelected: false)
                         }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .chromaPillSurface(theme: theme, isSelected: false)
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Open Subscriptions Sidebar")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Open Subscriptions Sidebar")
+                    .sharedBackgroundVisibility(.hidden)
+                } else {
+                    ToolbarItem(placement: .chromaLeading) {
+                        Button {
+                            onOpenDrawer()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "line.3.horizontal")
+                                    .font(.subheadline.weight(.semibold))
+                                ProfileAvatarView(profile: profileManager.activeProfile, size: 22)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .chromaPillSurface(theme: theme, isSelected: false)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Open Subscriptions Sidebar")
+                    }
                 }
             } else if enableGroupSwitcher {
-                ToolbarItem(placement: .chromaLeading) {
-                    ProfileSwitcherButton()
+                if #available(iOS 26.0, macOS 26.0, *) {
+                    ToolbarItem(placement: .chromaLeading) {
+                        ProfileSwitcherButton()
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                } else {
+                    ToolbarItem(placement: .chromaLeading) {
+                        ProfileSwitcherButton()
+                    }
                 }
             }
             ToolbarItemGroup(placement: .chromaTrailing) {
-                heatmapToolbarButton
+                ReadingHeatmapToolbarButton {
+                    showReadingHeatmap = true
+                }
                 AddFeedToolbarButton()
                 AppearanceMenuButton()
                 Menu {
@@ -359,13 +399,36 @@ struct ArticleListView: View {
         .sheet(item: $bookmarkDraft) { AddBookmarkSheet(draft: $0) }
         .sheet(item: $editingQuickBookmark) { AddBookmarkSheet(existingBookmark: $0) }
         .chromaBrowserPresentation(item: $browserTarget) { ExtensionBrowserView(target: $0) }
-        .navigationDestination(item: $readerArticle) { NativeArticleReaderView(article: $0) }
+        .navigationDestination(item: pushedArticle ?? $readerArticle) { NativeArticleReaderView(article: $0) }
         .overlay(alignment: .bottom) {
             if let toast = quickBookmarkToast {
-                quickBookmarkToastView(toast)
-                    .padding(.horizontal, ChromaSpacing.m)
-                    .padding(.bottom, ChromaSpacing.m)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                Group {
+                    if let bookmark = toast.bookmark {
+                        QuickBookmarkTagBar(
+                            bookmark: bookmark,
+                            headline: toast.message,
+                            suggestedTags: quickBookmarkSuggestedTags,
+                            showRemoveButton: false,
+                            onToggleTag: { tag in
+                                QuickBookmarkHelper.toggleTag(tag, on: bookmark, in: modelContext)
+                                scheduleQuickBookmarkToastDismiss(for: toast.id, delay: .seconds(6))
+                            },
+                            onEditMore: {
+                                dismissQuickBookmarkToast()
+                                editingQuickBookmark = bookmark
+                            },
+                            onDismiss: {
+                                dismissQuickBookmarkToast()
+                            }
+                        )
+                    } else {
+                        quickBookmarkToastView(toast)
+                    }
+                }
+                .frame(maxWidth: 520)
+                .padding(.horizontal, ChromaSpacing.m)
+                .padding(.bottom, ChromaSpacing.m)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
         .onAppear {
@@ -388,7 +451,11 @@ struct ArticleListView: View {
                    $0.title.localizedCaseInsensitiveContains(readerQuery)
                    || ($0.feed?.title.localizedCaseInsensitiveContains(readerQuery) ?? false)
                }) {
-                readerArticle = match
+                if let pushedArticle {
+                    pushedArticle.wrappedValue = match
+                } else {
+                    readerArticle = match
+                }
             }
         }
     }
@@ -419,35 +486,6 @@ struct ArticleListView: View {
     }
 
     @ViewBuilder
-    private func rowView(for article: Article, isBookmarked: Bool) -> some View {
-        let isSelected = selectedArticle?.wrappedValue?.uniqueKey == article.uniqueKey
-        switch settings.streamLayout {
-        case .magazine:
-            MagazineArticleRow(
-                article: article,
-                isSelected: isSelected,
-                isBookmarked: isBookmarked,
-                onQuickBookmark: { quickToggleBookmark(for: article) }
-            )
-        case .cards:
-            HeroCardArticleView(
-                article: article,
-                isSelected: isSelected,
-                isBookmarked: isBookmarked,
-                onToggleRead: { toggleReadState(for: article) },
-                onToggleStar: { quickToggleBookmark(for: article) }
-            )
-        case .compact:
-            CompactArticleRow(
-                article: article,
-                isSelected: isSelected,
-                isBookmarked: isBookmarked,
-                onQuickBookmark: { quickToggleBookmark(for: article) }
-            )
-        }
-    }
-
-    @ViewBuilder
     private func articleActions(_ article: Article) -> some View {
         Button {
             toggleReadState(for: article)
@@ -456,20 +494,25 @@ struct ArticleListView: View {
                   systemImage: article.isRead ? "circle" : "checkmark.circle")
         }
         Button {
-            bookmarkDraft = BookmarkDraft(
-                url: article.resolvedURL?.absoluteString ?? article.link,
-                title: article.title,
-                sourceName: article.feed?.title,
-                imageURL: article.imageURL,
-                cachedContentHTML: article.contentHTML ?? article.summary,
-                isSnippetMode: false,
-                linkedArticle: article
-            )
+            let articleURL = QuickBookmarkHelper.normalizedURLString(for: article)
+            if let existing = QuickBookmarkHelper.findPageBookmark(for: articleURL, profileID: profileID, in: modelContext) {
+                editingQuickBookmark = existing
+            } else {
+                bookmarkDraft = BookmarkDraft(
+                    url: articleURL,
+                    title: article.title,
+                    sourceName: article.feed?.title,
+                    imageURL: article.imageURL,
+                    cachedContentHTML: article.contentHTML ?? article.summary,
+                    isSnippetMode: false,
+                    linkedArticle: article
+                )
+            }
         } label: {
             Label("Bookmark with Tags…", systemImage: "bookmark.badge.plus")
         }
         Button {
-            article.isStarred.toggle()
+            quickToggleBookmark(for: article)
         } label: {
             Label(article.isStarred ? "Remove Bookmark" : "Save for Later",
                   systemImage: article.isStarred ? "bookmark.slash" : "bookmark")
@@ -481,92 +524,6 @@ struct ArticleListView: View {
                 Label("Open in Extension Browser", systemImage: "puzzlepiece.extension")
             }
         }
-    }
-
-    @ViewBuilder
-    private func emptyView(scopedIsEmpty: Bool) -> some View {
-        if sync.isRefreshing {
-            ContentUnavailableView {
-                VStack(spacing: ChromaSpacing.s) {
-                    ProgressView()
-                    Text("Loading articles…")
-                }
-            } description: {
-                Text("Fetching your subscribed feeds.")
-            }
-        } else if !search.isEmpty {
-            ContentUnavailableView.search
-        } else if showEmptyStarterButton && scopedIsEmpty {
-            let activeProfile = profileManager.activeProfile
-            ContentUnavailableView {
-                VStack(spacing: ChromaSpacing.xs) {
-                    if profileManager.avatarImage(for: activeProfile) != nil {
-                        ProfileAvatarView(profile: activeProfile, size: 60)
-                    } else {
-                        Image(systemName: activeProfile.isDefault ? "newspaper" : activeProfile.icon)
-                            .font(.system(size: 42, weight: .semibold))
-                            .foregroundStyle(activeProfile.accentStyle.color)
-                    }
-                    Text("\(activeProfile.name) is Empty")
-                }
-            } description: {
-                Text(activeProfile.isDefault
-                     ? "Load starter feeds—including tech blogs and foreign-language sites—to start reading with Chrome extensions."
-                     : "This profile has completely separate feeds and groups. Subscribe to feeds to start building it.")
-            } actions: {
-                VStack(spacing: ChromaSpacing.xs) {
-                    Button("Subscribe to URL…") {
-                        showAddFeed = true
-                    }
-                    .buttonStyle(.borderedProminent)
-
-                    Button("Add Starter Feeds") {
-                        Task { await sync.addStarterFeeds(preferExtensionBrowser: settings.defaultOpenInExtensionBrowser, in: modelContext) }
-                    }
-                    .buttonStyle(.bordered)
-                }
-            }
-        } else if case .feed = scope {
-            ContentUnavailableView {
-                Label("No Articles Yet", systemImage: "tray")
-            } description: {
-                Text("This feed doesn't have any loaded articles yet.")
-            } actions: {
-                Button("Refresh Feed") {
-                    Task { await refresh() }
-                }
-                .buttonStyle(.borderedProminent)
-            }
-        } else {
-            ContentUnavailableView("No Matching Articles", systemImage: "tray", description: Text("Try switching filters or pulling down to refresh."))
-        }
-    }
-
-    private var heatmapToolbarButton: some View {
-        let activity = ReadingActivityStore.shared.summary(weeks: 1)
-        let green = ReadingHeatmapPalette.vibrantGreen
-        return Button {
-            showReadingHeatmap = true
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: activity.checkedInToday ? "checkmark.square.fill" : "square.grid.2x2")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(activity.checkedInToday ? green : .secondary)
-                if activity.todayCount > 0 {
-                    Text("\(activity.todayCount)")
-                        .font(.caption2.bold())
-                        .foregroundStyle(green)
-                }
-            }
-            .padding(.horizontal, activity.todayCount > 0 ? 7 : 4)
-            .padding(.vertical, 3)
-            .background(
-                activity.todayCount > 0 ? green.opacity(0.14) : Color.clear,
-                in: Capsule()
-            )
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Reading Check-In Heatmap")
     }
 
     private func toggleReadState(for article: Article) {
@@ -607,6 +564,10 @@ struct ArticleListView: View {
             selectedArticle.wrappedValue = article
             return
         }
+        if let pushedArticle {
+            pushedArticle.wrappedValue = article
+            return
+        }
         readerArticle = article
     }
 
@@ -630,107 +591,11 @@ struct ArticleListView: View {
         }
     }
 
-    private func resolveFeedResumeTarget(visibleArticles: [Article]) -> FeedResumeTarget? {
-        let retention = settings.readingProgressRetention.timeInterval
-        guard retention > 0,
-              let feedProgress = ReadingProgressStore.shared.feedProgress(
-                  for: activeProgressScopeKey,
-                  retention: retention
-              ),
-              let matchedArticle = visibleArticles.first(where: { $0.uniqueKey == feedProgress.lastArticleKey }) else {
-            return nil
-        }
-        let articleProgress = ReadingProgressStore.shared.articleProgress(
-            for: "article-\(matchedArticle.uniqueKey)",
-            retention: retention
-        )
-        return FeedResumeTarget(
-            feedProgress: feedProgress,
-            article: matchedArticle,
-            articleProgress: articleProgress
-        )
-    }
-
-    private func continueReadingBanner(_ target: FeedResumeTarget) -> some View {
-        let percentText: String? = {
-            guard let articleProgress = target.articleProgress,
-                  articleProgress.scrollRatio >= 0.03 else {
-                return nil
-            }
-            let pct = max(1, min(99, Int(round(articleProgress.scrollRatio * 100))))
-            return "\(pct)% read"
-        }()
-
-        return HStack(spacing: ChromaSpacing.s) {
-            Image(systemName: "clock.arrow.circlepath")
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(accent.color)
-                .frame(width: 30, height: 30)
-                .background(accent.color.opacity(0.14), in: Circle())
-
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 4) {
-                    Text("Continue Reading")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(accent.color)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                    if let percentText {
-                        Text("· \(percentText)")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    } else {
-                        Text("· \(target.feedProgress.updatedAt, style: .relative)")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
-                Text(target.article.title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-            }
-
-            Spacer(minLength: 4)
-
-            Button("Resume") {
-                open(target.article)
-            }
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 11)
-            .padding(.vertical, 6)
-            .background(accent.color, in: Capsule())
-            .buttonStyle(.plain)
-
-            Button {
-                withAnimation(.snappy(duration: 0.2)) {
-                    ReadingProgressStore.shared.clearFeed(scopeKey: activeProgressScopeKey)
-                }
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.caption2.bold())
-                    .foregroundStyle(.secondary)
-                    .frame(width: 24, height: 24)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Dismiss Continue Reading")
-        }
-        .padding(.horizontal, ChromaSpacing.s)
-        .padding(.vertical, ChromaSpacing.s)
-        .chromaCardSurface(theme: theme, cornerRadius: ChromaRadius.l)
-        .overlay(
-            RoundedRectangle(cornerRadius: ChromaRadius.l)
-                .strokeBorder(accent.color.opacity(0.28), lineWidth: 1)
-        )
-    }
-
     private func isArticleBookmarked(_ article: Article, in bookmarkedURLs: Set<String>) -> Bool {
         if article.isStarred { return true }
-        let normalized = QuickBookmarkHelper.normalizedURLString(for: article).lowercased()
-        return !normalized.isEmpty && bookmarkedURLs.contains(normalized)
+        guard !bookmarkedURLs.isEmpty else { return false }
+        let key = CanonicalURLCache.shared.key(for: article.link)
+        return !key.isEmpty && bookmarkedURLs.contains(key)
     }
 
     private func quickToggleBookmark(for article: Article) {
@@ -739,16 +604,33 @@ struct ArticleListView: View {
             message: result.isBookmarked ? "Saved to Bookmarks" : "Removed Bookmark",
             bookmark: result.bookmark
         )
-        withAnimation(.snappy(duration: 0.2)) {
+        if result.bookmark != nil {
+            quickBookmarkSuggestedTags = QuickBookmarkHelper.suggestedTags(profileID: profileID, in: modelContext)
+        }
+        withAnimation(.snappy(duration: 0.22)) {
             quickBookmarkToast = toast
         }
-        Task { @MainActor in
-            try? await Task.sleep(for: .seconds(2.4))
-            if quickBookmarkToast?.id == toast.id {
-                withAnimation(.snappy(duration: 0.2)) {
+        scheduleQuickBookmarkToastDismiss(for: toast.id, delay: result.bookmark != nil ? .seconds(6) : .seconds(2.0))
+    }
+
+    private func scheduleQuickBookmarkToastDismiss(for toastID: UUID, delay: Duration) {
+        quickBookmarkToastTask?.cancel()
+        quickBookmarkToastTask = Task { @MainActor in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            if quickBookmarkToast?.id == toastID {
+                withAnimation(.snappy(duration: 0.22)) {
                     quickBookmarkToast = nil
                 }
             }
+        }
+    }
+
+    private func dismissQuickBookmarkToast() {
+        quickBookmarkToastTask?.cancel()
+        quickBookmarkToastTask = nil
+        withAnimation(.snappy(duration: 0.22)) {
+            quickBookmarkToast = nil
         }
     }
 
@@ -793,13 +675,339 @@ struct ArticleListView: View {
     }
 
     private func refresh() async {
+        let pid = profileID
         if case .feed(let url) = scope {
-            var d = FetchDescriptor<Feed>(predicate: #Predicate { $0.feedURL == url })
+            var d = FetchDescriptor<Feed>(predicate: #Predicate { $0.profileID == pid && $0.feedURL == url })
             d.fetchLimit = 1
             if let feed = try? modelContext.fetch(d).first { try? await sync.refresh(feed: feed, in: modelContext) }
         } else {
-            let feeds = (try? modelContext.fetch(FetchDescriptor<Feed>())) ?? []
-            await sync.refreshAll(feeds: feeds, in: modelContext)
+            let feeds = (try? modelContext.fetch(FetchDescriptor<Feed>(predicate: #Predicate { $0.profileID == pid }))) ?? []
+            await sync.refreshAll(feeds: feeds, isUserInitiated: true, in: modelContext)
+        }
+    }
+}
+
+#if os(iOS)
+@available(iOS 27.1, *)
+private struct AdaptiveHeatmapToolbarButton: View {
+    let checkedInToday: Bool
+    let todayCount: Int
+    let color: Color
+    let action: () -> Void
+
+    @Environment(\.toolbarVerticalEdge) private var toolbarVerticalEdge
+
+    var body: some View {
+        Button(action: action) {
+            if toolbarVerticalEdge != nil {
+                Label("Reading Check-In", systemImage: checkedInToday ? "checkmark.square.fill" : "square.grid.2x2")
+                    .labelStyle(.iconOnly)
+                    .foregroundStyle(checkedInToday ? color : .secondary)
+            } else {
+                HStack(spacing: 4) {
+                    Image(systemName: checkedInToday ? "checkmark.square.fill" : "square.grid.2x2")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(checkedInToday ? color : .secondary)
+                    if todayCount > 0 {
+                        Text("\(todayCount)")
+                            .font(.caption2.bold())
+                            .foregroundStyle(color)
+                    }
+                }
+                .padding(.horizontal, todayCount > 0 ? 7 : 4)
+                .padding(.vertical, 3)
+                .background(
+                    todayCount > 0 ? color.opacity(0.14) : Color.clear,
+                    in: Capsule()
+                )
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Reading Check-In Heatmap")
+    }
+}
+#endif
+
+/// Single concrete row wrapper so `LazyVStack` sees a constant views-per-element count.
+private struct ArticleStreamRow: View {
+    let article: Article
+    let feedMeta: FeedDisplayMeta?
+    let layout: StreamLayoutMode
+    let isSelected: Bool
+    let isBookmarked: Bool
+    let onOpen: () -> Void
+    let onToggleRead: () -> Void
+    let onToggleBookmark: () -> Void
+
+    var body: some View {
+        switch layout {
+        case .cards:
+            HeroCardArticleView(
+                article: article,
+                feedMeta: feedMeta,
+                isSelected: isSelected,
+                isBookmarked: isBookmarked,
+                onOpen: onOpen,
+                onToggleRead: onToggleRead,
+                onToggleStar: onToggleBookmark
+            )
+        case .magazine:
+            MagazineArticleRow(
+                article: article,
+                feedMeta: feedMeta,
+                isSelected: isSelected,
+                isBookmarked: isBookmarked,
+                onQuickBookmark: onToggleBookmark
+            )
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onOpen)
+            .accessibilityAddTraits(.isButton)
+        case .compact:
+            CompactArticleRow(
+                article: article,
+                feedMeta: feedMeta,
+                isSelected: isSelected,
+                isBookmarked: isBookmarked,
+                onQuickBookmark: onToggleBookmark
+            )
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onOpen)
+            .accessibilityAddTraits(.isButton)
+        }
+    }
+}
+
+private struct SyncErrorBannerHost: View {
+    @Environment(FeedSyncService.self) private var sync
+
+    var body: some View {
+        if let err = sync.lastError {
+            HStack(spacing: ChromaSpacing.xs) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(ChromaPalette.coral)
+                Text(err)
+                    .font(.caption)
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                Spacer(minLength: 0)
+                Button {
+                    sync.lastError = nil
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss Error")
+            }
+            .padding(.horizontal, ChromaSpacing.m)
+            .padding(.vertical, ChromaSpacing.xs)
+            .background(ChromaPalette.coral.opacity(0.12))
+        }
+    }
+}
+
+private struct ContinueReadingBannerHost: View {
+    let scopeKey: String
+    let visibleArticles: [Article]
+    let retention: TimeInterval
+    let onResume: (Article) -> Void
+
+    @Environment(\.chromaTheme) private var theme
+    @Environment(\.chromaAccent) private var accent
+
+    var body: some View {
+        let _ = ReadingProgressStore.shared.revision
+        if retention > 0,
+           let feedProgress = ReadingProgressStore.shared.feedProgress(for: scopeKey, retention: retention),
+           let matchedArticle = visibleArticles.first(where: { $0.uniqueKey == feedProgress.lastArticleKey }) {
+            let articleProgress = ReadingProgressStore.shared.articleProgress(
+                for: "article-\(matchedArticle.uniqueKey)",
+                retention: retention
+            )
+            let percentText: String? = {
+                guard let articleProgress, articleProgress.scrollRatio >= 0.03 else { return nil }
+                let pct = max(1, min(99, Int(round(articleProgress.scrollRatio * 100))))
+                return "\(pct)% read"
+            }()
+
+            HStack(spacing: ChromaSpacing.s) {
+                Image(systemName: "clock.arrow.circlepath")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(accent.color)
+                    .frame(width: 30, height: 30)
+                    .background(accent.color.opacity(0.14), in: Circle())
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 4) {
+                        Text("Continue Reading")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(accent.color)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                        if let percentText {
+                            Text("· \(percentText)")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        } else {
+                            Text("· \(CompactDateFormatter.relativeString(from: feedProgress.updatedAt))")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    Text(matchedArticle.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+
+                Button("Resume") {
+                    onResume(matchedArticle)
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6)
+                .background(accent.color, in: Capsule())
+                .buttonStyle(.plain)
+
+                Button {
+                    withAnimation(.snappy(duration: 0.2)) {
+                        ReadingProgressStore.shared.clearFeed(scopeKey: scopeKey)
+                    }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption2.bold())
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss Continue Reading")
+            }
+            .padding(.horizontal, ChromaSpacing.s)
+            .padding(.vertical, ChromaSpacing.s)
+            .chromaCardSurface(theme: theme, cornerRadius: ChromaRadius.l)
+            .overlay(
+                RoundedRectangle(cornerRadius: ChromaRadius.l)
+                    .strokeBorder(accent.color.opacity(0.28), lineWidth: 1)
+            )
+        }
+    }
+}
+
+private struct ReadingHeatmapToolbarButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        let activity = ReadingActivityStore.shared.summary(weeks: 1)
+        let green = ReadingHeatmapPalette.vibrantGreen
+        #if os(iOS)
+        if #available(iOS 27.1, *) {
+            AdaptiveHeatmapToolbarButton(
+                checkedInToday: activity.checkedInToday,
+                todayCount: activity.todayCount,
+                color: green,
+                action: action
+            )
+        } else {
+            fallbackButton(activity: activity, green: green)
+        }
+        #else
+        fallbackButton(activity: activity, green: green)
+        #endif
+    }
+
+    private func fallbackButton(activity: ReadingHeatmapSummary, green: Color) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: activity.checkedInToday ? "checkmark.square.fill" : "square.grid.2x2")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(activity.checkedInToday ? green : .secondary)
+                if activity.todayCount > 0 {
+                    Text("\(activity.todayCount)")
+                        .font(.caption2.bold())
+                        .foregroundStyle(green)
+                }
+            }
+            .padding(.horizontal, activity.todayCount > 0 ? 7 : 4)
+            .padding(.vertical, 3)
+            .background(
+                activity.todayCount > 0 ? green.opacity(0.14) : Color.clear,
+                in: Capsule()
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Reading Check-In Heatmap")
+    }
+}
+
+private struct EmptyArticlesView: View {
+    let searchIsEmpty: Bool
+    let showEmptyStarterButton: Bool
+    let scopedIsEmpty: Bool
+    let isFeedScope: Bool
+    let profileID: String
+    let onChoosePreset: () -> Void
+    let onShowAddFeed: () -> Void
+    let onAddStarterFeeds: () -> Void
+    let onRefresh: () -> Void
+
+    @Environment(FeedSyncService.self) private var sync
+    @Environment(ProfileManager.self) private var profileManager
+
+    var body: some View {
+        if sync.isRefreshing {
+            ContentUnavailableView {
+                VStack(spacing: ChromaSpacing.s) {
+                    ProgressView()
+                    Text("Loading articles…")
+                }
+            } description: {
+                Text("Fetching your subscribed feeds.")
+            }
+        } else if !searchIsEmpty {
+            ContentUnavailableView.search
+        } else if showEmptyStarterButton && scopedIsEmpty {
+            let activeProfile = profileManager.activeProfile
+            ContentUnavailableView {
+                VStack(spacing: ChromaSpacing.xs) {
+                    if profileManager.avatarImage(for: activeProfile) != nil {
+                        ProfileAvatarView(profile: activeProfile, size: 60)
+                    } else {
+                        Image(systemName: activeProfile.isDefault ? "newspaper" : activeProfile.icon)
+                            .font(.system(size: 42, weight: .semibold))
+                            .foregroundStyle(activeProfile.accentStyle.color)
+                    }
+                    Text("\(activeProfile.name) is Empty")
+                }
+            } description: {
+                Text(activeProfile.isDefault
+                     ? "Load starter feeds—including tech blogs and foreign-language sites—to start reading with Chrome extensions."
+                     : "This profile has completely separate feeds and groups. Subscribe to feeds to start building it.")
+            } actions: {
+                VStack(spacing: ChromaSpacing.xs) {
+                    Button("Choose Preset Profile…", action: onChoosePreset)
+                        .buttonStyle(.borderedProminent)
+                    Button("Subscribe to URL…", action: onShowAddFeed)
+                        .buttonStyle(.bordered)
+                    Button("Add Starter Feeds", action: onAddStarterFeeds)
+                        .buttonStyle(.bordered)
+                }
+            }
+        } else if isFeedScope {
+            ContentUnavailableView {
+                Label("No Articles Yet", systemImage: "tray")
+            } description: {
+                Text("This feed doesn't have any loaded articles yet.")
+            } actions: {
+                Button("Refresh Feed", action: onRefresh)
+                    .buttonStyle(.borderedProminent)
+            }
+        } else {
+            ContentUnavailableView("No Matching Articles", systemImage: "tray", description: Text("Try switching filters or pulling down to refresh."))
         }
     }
 }
