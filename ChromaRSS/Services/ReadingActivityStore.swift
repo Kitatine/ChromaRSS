@@ -157,6 +157,21 @@ final class ReadingActivityStore {
         revision &+= 1
     }
 
+    func pruneExpiredDays(referenceDate: Date = Date(), persistIfChanged: Bool = true) {
+        let doomed = ReadingActivityRetentionPolicy.dayKeysToPrune(
+            dayKeys: Array(recordsByDayKey.keys),
+            referenceDate: referenceDate
+        )
+        guard !doomed.isEmpty else { return }
+        for key in doomed {
+            recordsByDayKey.removeValue(forKey: key)
+        }
+        revision &+= 1
+        if persistIfChanged {
+            saveToDiskNow()
+        }
+    }
+
     private func loadFromDisk() {
         guard let storageURL,
               let data = try? Data(contentsOf: storageURL),
@@ -164,6 +179,7 @@ final class ReadingActivityStore {
             return
         }
         recordsByDayKey = decoded
+        pruneExpiredDays(persistIfChanged: true)
     }
 
     func flushNow() {
