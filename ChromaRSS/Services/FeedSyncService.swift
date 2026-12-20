@@ -44,23 +44,84 @@ final class FeedSyncService {
 
     var isRefreshing = false
     var lastError: String?
+    private(set) var feedErrors: [String: String] = [:]
+    @ObservationIgnored private var activeRefreshCount = 0
+    @ObservationIgnored private var refreshGeneration = 0
+    @ObservationIgnored private var errorAutoDismissTask: Task<Void, Never>?
+
+    func errorMessage(for feed: Feed) -> String? {
+        feedErrors["\(feed.profileID)|\(feed.feedURL)"]
+    }
+
+    private func setTransientError(_ message: String?, autoDismissAfter seconds: Double? = nil) {
+        errorAutoDismissTask?.cancel()
+        errorAutoDismissTask = nil
+        lastError = message
+        guard let message, let seconds else { return }
+        errorAutoDismissTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled, let self, self.lastError == message else { return }
+            self.lastError = nil
+        }
+    }
+
+    nonisolated static func isCancellationError(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if let urlError = error as? URLError, urlError.code == .cancelled { return true }
+        let nsError = error as NSError
+        return nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled
+    }
+
+    func cancelActiveRefreshes() {
+        refreshGeneration &+= 1
+        activeRefreshCount = 0
+        isRefreshing = false
+        errorAutoDismissTask?.cancel()
+        errorAutoDismissTask = nil
+    }
+
+    private func beginRefresh() -> Int {
+        activeRefreshCount += 1
+        isRefreshing = true
+        return refreshGeneration
+    }
+
+    private func endRefresh(for generation: Int) {
+        guard generation == refreshGeneration else { return }
+        activeRefreshCount = max(0, activeRefreshCount - 1)
+        isRefreshing = activeRefreshCount > 0
+    }
 
     // MARK: Subscribe
 
     @discardableResult
-    func subscribe(urlInput: String, folderName: String?, preferExtensionBrowser: Bool, in context: ModelContext) async throws -> Feed {
+    func subscribe(
+        urlInput: String,
+        folderName: String?,
+        preferExtensionBrowser: Bool,
+        profileID: String = FeedProfile.defaultID,
+        in context: ModelContext
+    ) async throws -> Feed {
         let instanceURL = AppSettings.currentRSSHubInstanceURL()
         let (url, parsed) = try await FeedDiscovery.resolveFeed(from: urlInput, rssHubInstanceURL: instanceURL)
         let key = url.absoluteString
         let feed: Feed
-        if let existing = try fetchFeed(url: key, in: context) {
+        if let existing = try fetchFeed(url: key, profileID: profileID, in: context) {
             feed = existing
             if let newFolder = folderName?.nilIfEmpty {
                 existing.folderName = newFolder
             }
         } else {
-            feed = Feed(feedURL: key, title: parsed.title, siteURL: parsed.siteURL, feedDescription: parsed.description,
-                        iconURL: parsed.iconURL, folderName: folderName?.nilIfEmpty, preferExtensionBrowser: preferExtensionBrowser)
+            feed = Feed(
+                feedURL: key,
+                title: parsed.title,
+                siteURL: parsed.siteURL,
+                feedDescription: parsed.description,
+                iconURL: parsed.iconURL,
+                folderName: folderName?.nilIfEmpty,
+                preferExtensionBrowser: preferExtensionBrowser,
+                profileID: profileID
+            )
             context.insert(feed)
         }
         apply(parsed, to: feed, in: context)
@@ -69,17 +130,48 @@ final class FeedSyncService {
         return feed
     }
 
-    func addStarterFeeds(preferExtensionBrowser: Bool, in context: ModelContext) async {
-        isRefreshing = true
-        defer { isRefreshing = false }
-        for preset in StarterFeedPreset.all {
-            if (try? fetchFeed(url: preset.url, in: context)) ?? nil != nil { continue }
-            // Insert immediately so the list isn't empty, then fill from the network.
-            let feed = Feed(feedURL: preset.url, title: preset.title, folderName: preset.folder, preferExtensionBrowser: preferExtensionBrowser)
+    func seedPresetFeeds(
+        _ presetFeeds: [ProfilePresetFeed],
+        preferExtensionBrowser: Bool,
+        profileID: String = FeedProfile.defaultID,
+        in context: ModelContext
+    ) {
+        for preset in presetFeeds {
+            if (try? fetchFeed(url: preset.url, profileID: profileID, in: context)) ?? nil != nil { continue }
+            let feed = Feed(
+                feedURL: preset.url,
+                title: preset.title,
+                folderName: preset.folder,
+                preferExtensionBrowser: preferExtensionBrowser,
+                profileID: profileID
+            )
             context.insert(feed)
         }
         try? context.save()
-        let feeds = (try? context.fetch(FetchDescriptor<Feed>())) ?? []
+    }
+
+    func addStarterFeeds(
+        preferExtensionBrowser: Bool,
+        profileID: String = FeedProfile.defaultID,
+        in context: ModelContext
+    ) async {
+        let gen = beginRefresh()
+        defer { endRefresh(for: gen) }
+        for preset in StarterFeedPreset.all {
+            if (try? fetchFeed(url: preset.url, profileID: profileID, in: context)) ?? nil != nil { continue }
+            // Insert immediately so the list isn't empty, then fill from the network.
+            let feed = Feed(
+                feedURL: preset.url,
+                title: preset.title,
+                folderName: preset.folder,
+                preferExtensionBrowser: preferExtensionBrowser,
+                profileID: profileID
+            )
+            context.insert(feed)
+        }
+        try? context.save()
+        let pid = profileID
+        let feeds = (try? context.fetch(FetchDescriptor<Feed>(predicate: #Predicate { $0.profileID == pid }))) ?? []
         await refreshAll(feeds: feeds, in: context)
     }
 
@@ -101,20 +193,34 @@ final class FeedSyncService {
     }
 
     func refresh(feed: Feed, in context: ModelContext) async throws {
-        let parsed = try await Self.fetch(feed.feedURL)
-        apply(parsed, to: feed, in: context)
-        try context.save()
+        let errorKey = "\(feed.profileID)|\(feed.feedURL)"
+        do {
+            let parsed = try await Self.fetch(feed.feedURL)
+            apply(parsed, to: feed, in: context)
+            try context.save()
+            feedErrors.removeValue(forKey: errorKey)
+        } catch {
+            if !Self.isCancellationError(error) {
+                feedErrors[errorKey] = error.localizedDescription
+            }
+            throw error
+        }
     }
 
-    func refreshAll(feeds: [Feed], in context: ModelContext) async {
+    func refreshAll(feeds: [Feed], isUserInitiated: Bool = false, in context: ModelContext) async {
         guard !feeds.isEmpty else { return }
-        isRefreshing = true
-        defer { isRefreshing = false }
+        let startGeneration = beginRefresh()
+        defer { endRefresh(for: startGeneration) }
         let feedByURL = Dictionary(uniqueKeysWithValues: feeds.map { ($0.feedURL, $0) })
         let urls = feeds.map(\.feedURL)
+        let maxConcurrency = 6
 
         let results: [(String, Result<ParsedFeed, Error>)] = await withTaskGroup(of: (String, Result<ParsedFeed, Error>).self) { group in
-            for u in urls {
+            var nextIndex = 0
+            let initialCount = min(maxConcurrency, urls.count)
+            while nextIndex < initialCount {
+                let u = urls[nextIndex]
+                nextIndex += 1
                 group.addTask {
                     do {
                         return (u, .success(try await Self.fetch(u)))
@@ -127,63 +233,149 @@ final class FeedSyncService {
             collected.reserveCapacity(urls.count)
             for await item in group {
                 collected.append(item)
+                if nextIndex < urls.count {
+                    let u = urls[nextIndex]
+                    nextIndex += 1
+                    group.addTask {
+                        do {
+                            return (u, .success(try await Self.fetch(u)))
+                        } catch {
+                            return (u, .failure(error))
+                        }
+                    }
+                }
             }
             return collected
         }
 
+        // Skip writing results if the user switched or deleted a profile mid-refresh.
+        guard startGeneration == refreshGeneration, !Task.isCancelled else { return }
+
+        let targetProfileID = feeds.first?.profileID ?? FeedProfile.defaultID
         var failedFeeds: [(title: String, reason: String)] = []
+        var succeededCount = 0
         var dirty = false
         for (url, result) in results {
             let feed = feedByURL[url]
             let feedLabel = feed?.title.nilIfEmpty ?? URL(string: url)?.host ?? url
+            let errorKey = "\(targetProfileID)|\(url)"
             switch result {
             case .success(let parsed):
+                succeededCount += 1
+                feedErrors.removeValue(forKey: errorKey)
                 if let feed {
                     apply(parsed, to: feed, in: context)
                     dirty = true
                 }
             case .failure(let error):
+                if Self.isCancellationError(error) { continue }
                 let reason = error.localizedDescription
+                feedErrors[errorKey] = reason
                 Self.logger.error("Refresh failed for \(feedLabel, privacy: .public) (\(url, privacy: .public)): \(reason, privacy: .public)")
                 failedFeeds.append((title: feedLabel, reason: reason))
             }
         }
-        if dirty {
+        let prunedCount = pruneOldArticles(profileID: targetProfileID, in: context)
+        if dirty || prunedCount > 0 {
             try? context.save()
         }
         if failedFeeds.isEmpty {
-            lastError = nil
-        } else if failedFeeds.count == 1, let first = failedFeeds.first {
-            lastError = "Failed to refresh \(first.title): \(first.reason)"
+            setTransientError(nil)
+        } else if succeededCount == 0 {
+            if failedFeeds.count == 1, let first = failedFeeds.first {
+                setTransientError("Failed to refresh \(first.title): \(first.reason)")
+            } else {
+                setTransientError("Unable to refresh feeds. Check your internet connection.")
+            }
+        } else if isUserInitiated {
+            if failedFeeds.count == 1, let first = failedFeeds.first {
+                setTransientError("Couldn't refresh \(first.title): \(first.reason)", autoDismissAfter: 5)
+            } else {
+                let names = failedFeeds.prefix(2).map(\.title).joined(separator: ", ")
+                let suffix = failedFeeds.count > 2 ? ", …" : ""
+                setTransientError("\(failedFeeds.count) feeds couldn't refresh: \(names)\(suffix)", autoDismissAfter: 5)
+            }
         } else {
-            let names = failedFeeds.prefix(2).map(\.title).joined(separator: ", ")
-            let suffix = failedFeeds.count > 2 ? ", …" : ""
-            lastError = "\(failedFeeds.count) feeds failed to refresh: \(names)\(suffix)"
+            // Partial failures during background/startup auto-refresh stay recorded per-feed without pinning a banner.
+            setTransientError(nil)
         }
     }
 
-    func bootstrapFeedsIfNeeded(settings: AppSettings, allowStarterSeed: Bool = true, in context: ModelContext) async {
-        if allowStarterSeed {
-            let deadURL = "http://www.aaronsw.com/2002/feeds/pgessays.rss"
-            if let deadFeed = try? fetchFeed(url: deadURL, in: context), deadFeed.articles.isEmpty {
+    @discardableResult
+    func pruneOldArticles(profileID: String = FeedProfile.defaultID, in context: ModelContext) -> Int {
+        let pid = profileID
+        guard let allArticles = try? context.fetch(FetchDescriptor<Article>(predicate: #Predicate { $0.profileID == pid })),
+              !allArticles.isEmpty else {
+            return 0
+        }
+        let allBookmarks = (try? context.fetch(FetchDescriptor<BookmarkItem>(predicate: #Predicate { $0.profileID == pid }))) ?? []
+        let bookmarkedKeys = Set(
+            allBookmarks
+                .map { $0.canonicalURL.isEmpty ? BookmarkMergeLogic.canonicalURLKey(for: $0.url) : $0.canonicalURL }
+                .filter { !$0.isEmpty }
+        )
+
+        let candidates = allArticles.map { article in
+            let key = BookmarkMergeLogic.canonicalURLKey(for: article.link)
+            return ArticleRetentionCandidate(
+                id: article.uniqueKey,
+                feedURL: article.feedURL,
+                sortDate: article.sortDate,
+                isRead: article.isRead,
+                isStarred: article.isStarred,
+                isBookmarked: !key.isEmpty && bookmarkedKeys.contains(key)
+            )
+        }
+        let doomedIDs = ArticleRetentionPolicy.idsToPrune(from: candidates)
+        guard !doomedIDs.isEmpty else { return 0 }
+
+        var deleted = 0
+        for article in allArticles where doomedIDs.contains(article.uniqueKey) {
+            context.delete(article)
+            deleted += 1
+        }
+        return deleted
+    }
+
+    func bootstrapFeedsIfNeeded(
+        settings: AppSettings,
+        profileID: String = FeedProfile.defaultID,
+        allowStarterSeed: Bool = true,
+        in context: ModelContext
+    ) async {
+        let pid = profileID
+        let legacyMigrations: [(deadURL: String, title: String, replacementURL: String, fallbackFolder: String)] = [
+            ("http://www.aaronsw.com/2002/feeds/pgessays.rss", "Daring Fireball", "https://daringfireball.net/feeds/main", "Tech"),
+            ("https://finance.yahoo.com/news/rssindex", "WSJ Markets", "https://feeds.content.dowjones.io/public/rss/RSSMarketsMain", "Markets & Macro"),
+            ("https://www.itsnicethat.com/rss", "Design Milk", "https://design-milk.com/feed/", "Visual & Creative")
+        ]
+        var migratedAny = false
+        for migration in legacyMigrations {
+            if let deadFeed = try? fetchFeed(url: migration.deadURL, profileID: pid, in: context),
+               deadFeed.articles.isEmpty {
+                let preservedFolder = deadFeed.folderName ?? migration.fallbackFolder
                 context.delete(deadFeed)
-                let replacementURL = "https://daringfireball.net/feeds/main"
-                if (try? fetchFeed(url: replacementURL, in: context)) ?? nil == nil {
+                feedErrors.removeValue(forKey: "\(pid)|\(migration.deadURL)")
+                if (try? fetchFeed(url: migration.replacementURL, profileID: pid, in: context)) ?? nil == nil {
                     context.insert(Feed(
-                        feedURL: replacementURL,
-                        title: "Daring Fireball",
-                        folderName: "Tech",
-                        preferExtensionBrowser: settings.defaultOpenInExtensionBrowser
+                        feedURL: migration.replacementURL,
+                        title: migration.title,
+                        folderName: preservedFolder,
+                        preferExtensionBrowser: settings.defaultOpenInExtensionBrowser,
+                        profileID: pid
                     ))
                 }
-                try? context.save()
+                migratedAny = true
             }
         }
+        if migratedAny {
+            try? context.save()
+        }
 
-        let feeds = (try? context.fetch(FetchDescriptor<Feed>())) ?? []
-        if allowStarterSeed && feeds.isEmpty && !settings.hasSeededStarterFeeds {
+        let feeds = (try? context.fetch(FetchDescriptor<Feed>(predicate: #Predicate { $0.profileID == pid }))) ?? []
+        if allowStarterSeed && settings.hasCompletedOnboarding && feeds.isEmpty && !settings.hasSeededStarterFeeds {
             settings.hasSeededStarterFeeds = true
-            await addStarterFeeds(preferExtensionBrowser: settings.defaultOpenInExtensionBrowser, in: context)
+            await addStarterFeeds(preferExtensionBrowser: settings.defaultOpenInExtensionBrowser, profileID: pid, in: context)
         } else if !feeds.isEmpty {
             await refreshAll(feeds: feeds, in: context)
         }
@@ -196,35 +388,59 @@ final class FeedSyncService {
         feed.iconURL = parsed.iconURL ?? feed.iconURL
         feed.lastUpdated = Date()
         let existing = Set(feed.articles.map(\.uniqueKey))
+        let pid = feed.profileID
         for a in parsed.articles.prefix(150) {
-            let key = "\(feed.feedURL)|\(a.guid)"
+            let key = Article.makeUniqueKey(profileID: pid, feedURL: feed.feedURL, guid: a.guid)
             if existing.contains(key) { continue }
-            let article = Article(feedURL: feed.feedURL, guid: a.guid, title: a.title, link: a.link, author: a.author,
-                                  summary: a.summary, contentHTML: a.contentHTML, imageURL: a.imageURL, publishedAt: a.publishedAt)
+            let article = Article(
+                feedURL: feed.feedURL,
+                guid: a.guid,
+                title: a.title,
+                link: a.link,
+                author: a.author,
+                summary: a.summary,
+                contentHTML: a.contentHTML,
+                imageURL: a.imageURL,
+                publishedAt: a.publishedAt,
+                profileID: pid
+            )
             article.feed = feed
             context.insert(article)
         }
     }
 
-    private func fetchFeed(url: String, in context: ModelContext) throws -> Feed? {
-        var d = FetchDescriptor<Feed>(predicate: #Predicate { $0.feedURL == url })
+    private func fetchFeed(url: String, profileID: String = FeedProfile.defaultID, in context: ModelContext) throws -> Feed? {
+        let pid = profileID
+        var d = FetchDescriptor<Feed>(predicate: #Predicate { $0.profileID == pid && $0.feedURL == url })
         d.fetchLimit = 1
         return try context.fetch(d).first
     }
 
     // MARK: OPML
 
-    func importOPML(data: Data, preferExtensionBrowser: Bool, in context: ModelContext) async throws -> Int {
+    func importOPML(
+        data: Data,
+        preferExtensionBrowser: Bool,
+        profileID: String = FeedProfile.defaultID,
+        in context: ModelContext
+    ) async throws -> Int {
+        let pid = profileID
         let items = try OPMLCodec.parse(data: data)
         var added = 0
         for item in items {
-            if try fetchFeed(url: item.feedURL, in: context) != nil { continue }
-            context.insert(Feed(feedURL: item.feedURL, title: item.title, siteURL: item.siteURL,
-                                folderName: item.folder, preferExtensionBrowser: preferExtensionBrowser))
+            if try fetchFeed(url: item.feedURL, profileID: pid, in: context) != nil { continue }
+            context.insert(Feed(
+                feedURL: item.feedURL,
+                title: item.title,
+                siteURL: item.siteURL,
+                folderName: item.folder,
+                preferExtensionBrowser: preferExtensionBrowser,
+                profileID: pid
+            ))
             added += 1
         }
         try context.save()
-        let feeds = try context.fetch(FetchDescriptor<Feed>())
+        let feeds = try context.fetch(FetchDescriptor<Feed>(predicate: #Predicate { $0.profileID == pid }))
         await refreshAll(feeds: feeds, in: context)
         return added
     }

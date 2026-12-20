@@ -15,6 +15,7 @@ final class SiteAuthSessionManager: NSObject, WKNavigationDelegate {
     private var activeWebView: WKWebView?
     private var activeContinuation: CheckedContinuation<(html: String, finalURL: URL)?, Never>?
     private var activeTimeoutTask: Task<Void, Never>?
+    private var hydrationTask: Task<Void, Never>?
     private var isFetchingRenderedHTML = false
 
     private override init() {
@@ -124,10 +125,11 @@ final class SiteAuthSessionManager: NSObject, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard webView === activeWebView else { return }
-        Task { @MainActor [weak self] in
+        hydrationTask?.cancel()
+        hydrationTask = Task { @MainActor [weak self] in
             // Allow post-load SPA hydration / authenticated API calls to populate article nodes.
             try? await Task.sleep(for: .milliseconds(700))
-            guard let self, self.activeWebView === webView, self.activeContinuation != nil else { return }
+            guard !Task.isCancelled, let self, self.activeWebView === webView, self.activeContinuation != nil else { return }
             let rawHTML = try? await webView.evaluateJavaScript("document.documentElement.outerHTML") as? String
             if let rawHTML, !rawHTML.isEmpty {
                 self.finishRenderedFetch(with: (html: rawHTML, finalURL: webView.url ?? URL(string: "about:blank")!))
@@ -147,7 +149,14 @@ final class SiteAuthSessionManager: NSObject, WKNavigationDelegate {
         finishRenderedFetch(with: nil)
     }
 
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard webView === activeWebView else { return }
+        finishRenderedFetch(with: nil)
+    }
+
     private func finishRenderedFetch(with result: (html: String, finalURL: URL)?) {
+        hydrationTask?.cancel()
+        hydrationTask = nil
         activeTimeoutTask?.cancel()
         activeTimeoutTask = nil
         activeWebView?.navigationDelegate = nil

@@ -4,13 +4,20 @@ import WebKit
 import ChromaRSSCore
 
 struct SettingsView: View {
+    var embedsNavigationStack: Bool = true
+
     @Environment(AppSettings.self) private var settings
     @Environment(ExtensionManager.self) private var manager
     @Environment(FeedSyncService.self) private var sync
     @Environment(ProfileManager.self) private var profileManager
     @Environment(\.chromaTheme) private var theme
     @Environment(\.modelContext) private var modelContext
-    @Query(sort: \Feed.title) private var feeds: [Feed]
+    @Query(sort: \Feed.title) private var allFeeds: [Feed]
+
+    private var feeds: [Feed] {
+        let pid = profileManager.activeProfileID
+        return allFeeds.filter { $0.profileID == pid }
+    }
 
     @State private var importing = false
     @State private var exporting = false
@@ -19,8 +26,18 @@ struct SettingsView: View {
 
     var body: some View {
         @Bindable var settings = settings
-        NavigationStack {
-            ScrollViewReader { proxy in
+        if embedsNavigationStack {
+            NavigationStack {
+                settingsContent(settings: settings)
+            }
+        } else {
+            settingsContent(settings: settings)
+        }
+    }
+
+    private func settingsContent(settings: AppSettings) -> some View {
+        @Bindable var settings = settings
+        return ScrollViewReader { proxy in
                 Form {
                 Section {
                     HStack(spacing: ChromaSpacing.s) {
@@ -50,6 +67,11 @@ struct SettingsView: View {
                         profileManager.presentedSheetMode = .createBlank
                     } label: {
                         Label("New Blank Profile…", systemImage: "person.crop.circle.badge.plus")
+                    }
+                    Button {
+                        profileManager.isShowingOnboarding = true
+                    } label: {
+                        Label("Browse Preset Profiles…", systemImage: "sparkles.rectangle.stack")
                     }
                 } header: {
                     Text("Reading Profiles")
@@ -200,7 +222,6 @@ struct SettingsView: View {
             .alert("ChromaRSS", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: { Text(message ?? "") }
-        }
     }
 
     private func surfaceStyleStudio(settings: AppSettings) -> some View {
@@ -431,7 +452,12 @@ struct SettingsView: View {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             let data = try Data(contentsOf: url)
-            let n = try await sync.importOPML(data: data, preferExtensionBrowser: settings.defaultOpenInExtensionBrowser, in: modelContext)
+            let n = try await sync.importOPML(
+                data: data,
+                preferExtensionBrowser: settings.defaultOpenInExtensionBrowser,
+                profileID: profileManager.activeProfileID,
+                in: modelContext
+            )
             message = "Imported \(n) new feed(s)."
         } catch {
             message = error.localizedDescription

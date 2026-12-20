@@ -14,7 +14,9 @@ enum WorkspaceSidebarItem: Hashable {
 }
 
 struct InoreaderWorkspaceView: View {
+    let profileID: String
     var initialSelectedArticle: Article? = nil
+    var navState: WorkspaceNavigationState? = nil
 
     @Environment(\.modelContext) private var modelContext
     @Environment(\.chromaTheme) private var theme
@@ -24,13 +26,25 @@ struct InoreaderWorkspaceView: View {
     @Environment(FeedSyncService.self) private var sync
     @Environment(ProfileManager.self) private var profileManager
 
-    @Query(sort: \Feed.title) private var feeds: [Feed]
-    @Query(sort: \Article.sortDate, order: .reverse) private var allArticles: [Article]
-    @Query(sort: \BookmarkItem.createdAt, order: .reverse) private var bookmarks: [BookmarkItem]
+    @Query private var feeds: [Feed]
+    @Query private var allArticles: [Article]
+    @Query private var bookmarks: [BookmarkItem]
 
-    @State private var selection: WorkspaceSidebarItem? = .unread
-    @State private var selectedArticle: Article?
-    @State private var selectedBookmark: BookmarkItem?
+    init(
+        profileID: String = FeedProfile.defaultID,
+        initialSelectedArticle: Article? = nil,
+        navState: WorkspaceNavigationState? = nil
+    ) {
+        self.profileID = profileID
+        self.initialSelectedArticle = initialSelectedArticle
+        self.navState = navState
+        let pid = profileID
+        _feeds = Query(filter: #Predicate { $0.profileID == pid }, sort: \Feed.title)
+        _allArticles = Query(filter: #Predicate { $0.profileID == pid }, sort: \Article.sortDate, order: .reverse)
+        _bookmarks = Query(filter: #Predicate { $0.profileID == pid }, sort: \BookmarkItem.createdAt, order: .reverse)
+    }
+
+    @State private var fallbackNavState = WorkspaceNavigationState(initialSelection: .unread)
     @State private var showAddFeed = false
     @State private var manageGroupTarget: ManageGroupTarget?
     @State private var propertiesFeed: Feed?
@@ -39,14 +53,65 @@ struct InoreaderWorkspaceView: View {
     @State private var draggedFolder: String?
     @State private var showReadingHeatmap = false
 
+    private var activeNavState: WorkspaceNavigationState {
+        navState ?? fallbackNavState
+    }
+
+    private var selectionBinding: Binding<WorkspaceSidebarItem?> {
+        Binding(
+            get: { activeNavState.sidebarSelection },
+            set: { newValue in
+                guard let newValue else { return }
+                activeNavState.sidebarSelection = newValue
+                if navState != nil {
+                    activeNavState.syncToCompactTab(for: newValue, profileManager: profileManager)
+                }
+            }
+        )
+    }
+
+    private var selectedArticleBinding: Binding<Article?> {
+        Binding(
+            get: { activeNavState.activeArticle },
+            set: { activeNavState.activeArticle = $0 }
+        )
+    }
+
+    private var selectedBookmarkBinding: Binding<BookmarkItem?> {
+        Binding(
+            get: { activeNavState.activeBookmark },
+            set: { activeNavState.activeBookmark = $0 }
+        )
+    }
+
+    private var columnVisibilityBinding: Binding<NavigationSplitViewVisibility> {
+        Binding(
+            get: { activeNavState.splitColumnVisibility },
+            set: { activeNavState.splitColumnVisibility = $0 }
+        )
+    }
+
+    private var selection: WorkspaceSidebarItem {
+        activeNavState.sidebarSelection
+    }
+
     var body: some View {
         @Bindable var m = manager
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: columnVisibilityBinding) {
             sidebar
+                #if os(macOS)
                 .navigationSplitViewColumnWidth(min: 220, ideal: 255, max: 300)
+                #else
+                // Avoid capping `max:` so fold-aligned poses on iPhone Duo can widen cleanly to the fold.
+                .navigationSplitViewColumnWidth(min: 220, ideal: 260)
+                #endif
         } content: {
             middleColumn
+                #if os(macOS)
                 .navigationSplitViewColumnWidth(min: 340, ideal: 410, max: 520)
+                #else
+                .navigationSplitViewColumnWidth(min: 300, ideal: 380)
+                #endif
         } detail: {
             detailColumn
         }
@@ -70,15 +135,18 @@ struct InoreaderWorkspaceView: View {
             ExtensionBrowserView(target: req.target, existingSession: req.session)
         }
         .onAppear {
-            if selectedArticle == nil {
-                selectedArticle = initialSelectedArticle
+            if activeNavState.activeArticle == nil {
+                activeNavState.activeArticle = initialSelectedArticle
                     ?? allArticles.first(where: { !$0.isRead })
                     ?? allArticles.first
             }
+            if selection == .saved, activeNavState.activeBookmark == nil {
+                activeNavState.activeBookmark = bookmarks.first
+            }
         }
         .onChange(of: allArticles.count) { _, _ in
-            if selectedArticle == nil {
-                selectedArticle = initialSelectedArticle
+            if activeNavState.activeArticle == nil {
+                activeNavState.activeArticle = initialSelectedArticle
                     ?? allArticles.first(where: { !$0.isRead })
                     ?? allArticles.first
             }
@@ -88,9 +156,10 @@ struct InoreaderWorkspaceView: View {
     private func handleSubscribedFeed(_ feed: Feed) {
         let folder = FeedGrouping.folderName(for: feed)
         collapsedFolders.remove(folder)
-        selection = .feed(feed.feedURL)
-        if selectedArticle == nil {
-            selectedArticle = feed.articles.sorted(by: { $0.sortDate > $1.sortDate }).first
+        activeNavState.sidebarSelection = .feed(feed.feedURL)
+        activeNavState.lastStreamSelection = .feed(feed.feedURL)
+        if activeNavState.activeArticle == nil {
+            activeNavState.activeArticle = feed.articles.sorted(by: { $0.sortDate > $1.sortDate }).first
         }
     }
 
@@ -99,7 +168,7 @@ struct InoreaderWorkspaceView: View {
         let todayCount = allArticles.filter { Calendar.current.isDateInToday($0.sortDate) }.count
         let groups = Dictionary(grouping: feeds) { FeedGrouping.folderName(for: $0) }
 
-        return List(selection: $selection) {
+        return List(selection: selectionBinding) {
             Section {
                 ReadingHeatmapCompactCard {
                     showReadingHeatmap = true
@@ -361,7 +430,7 @@ struct InoreaderWorkspaceView: View {
                 }
             }
         }
-        .safeAreaInset(edge: .bottom) {
+        .chromaSafeAreaBar(edge: .bottom) {
             VStack(spacing: 0) {
                 Divider()
                 Button {
@@ -376,28 +445,27 @@ struct InoreaderWorkspaceView: View {
                 .keyboardShortcut("n", modifiers: .command)
                 .padding(ChromaSpacing.s)
             }
+            #if !os(iOS)
             .background(.bar)
+            #endif
         }
         .onChange(of: selection) { _, newValue in
-            if newValue != .saved {
-                selectedBookmark = nil
-            }
             switch newValue {
             case .saved:
-                if selectedBookmark == nil {
-                    selectedBookmark = bookmarks.first
+                if activeNavState.activeBookmark == nil {
+                    activeNavState.activeBookmark = bookmarks.first
                 }
             case .extensions, .settings:
-                selectedArticle = nil
+                break
             case .feed(let url):
-                if selectedArticle?.feedURL != url {
-                    selectedArticle = allArticles.first(where: { $0.feedURL == url && !$0.isRead })
+                if activeNavState.activeArticle?.feedURL != url {
+                    activeNavState.activeArticle = allArticles.first(where: { $0.feedURL == url && !$0.isRead })
                         ?? allArticles.first(where: { $0.feedURL == url })
                 }
             case .folder(let name):
-                let currentFolder = FeedGrouping.folderName(for: selectedArticle?.feed)
-                if selectedArticle == nil || currentFolder != name {
-                    selectedArticle = allArticles.first(where: { FeedGrouping.folderName(for: $0.feed) == name && !$0.isRead })
+                let currentFolder = FeedGrouping.folderName(for: activeNavState.activeArticle?.feed)
+                if activeNavState.activeArticle == nil || currentFolder != name {
+                    activeNavState.activeArticle = allArticles.first(where: { FeedGrouping.folderName(for: $0.feed) == name && !$0.isRead })
                         ?? allArticles.first(where: { FeedGrouping.folderName(for: $0.feed) == name })
                 }
             default:
@@ -408,10 +476,11 @@ struct InoreaderWorkspaceView: View {
 
     private func deleteSidebarFeed(_ feed: Feed) {
         if selection == .feed(feed.feedURL) {
-            selection = .all
+            activeNavState.sidebarSelection = .all
+            activeNavState.lastStreamSelection = .all
         }
-        if selectedArticle?.feedURL == feed.feedURL {
-            selectedArticle = nil
+        if activeNavState.activeArticle?.feedURL == feed.feedURL {
+            activeNavState.activeArticle = nil
         }
         profileManager.removePin(feedURL: feed.feedURL)
         modelContext.delete(feed)
@@ -442,24 +511,24 @@ struct InoreaderWorkspaceView: View {
     @ViewBuilder
     private var middleColumn: some View {
         Group {
-            switch selection ?? .unread {
+            switch selection {
             case .unread:
-                ArticleListView(scope: .unread, title: "Unread", selectedArticle: $selectedArticle, showEmptyStarterButton: true)
+                ArticleListView(scope: .unread, title: "Unread", profileID: profileID, selectedArticle: selectedArticleBinding, showEmptyStarterButton: true)
             case .today:
-                ArticleListView(scope: .today, title: "Today", selectedArticle: $selectedArticle, showEmptyStarterButton: true)
+                ArticleListView(scope: .today, title: "Today", profileID: profileID, selectedArticle: selectedArticleBinding, showEmptyStarterButton: true)
             case .all:
-                ArticleListView(scope: .all, title: "All Articles", selectedArticle: $selectedArticle, showEmptyStarterButton: true)
+                ArticleListView(scope: .all, title: "All Articles", profileID: profileID, selectedArticle: selectedArticleBinding, showEmptyStarterButton: true)
             case .saved:
-                BookmarksView(selectedBookmark: $selectedBookmark)
+                BookmarksView(profileID: profileID, selectedBookmark: selectedBookmarkBinding)
             case .folder(let name):
-                ArticleListView(scope: .folder(name), title: name, selectedArticle: $selectedArticle)
+                ArticleListView(scope: .folder(name), title: name, profileID: profileID, selectedArticle: selectedArticleBinding)
             case .feed(let url):
                 let feedTitle = feeds.first(where: { $0.feedURL == url })?.title ?? "Feed"
-                ArticleListView(scope: .feed(url), title: feedTitle, selectedArticle: $selectedArticle)
+                ArticleListView(scope: .feed(url), title: feedTitle, profileID: profileID, selectedArticle: selectedArticleBinding)
             case .extensions:
-                ExtensionManagerView()
+                ExtensionManagerView(embedsNavigationStack: false)
             case .settings:
-                SettingsView()
+                SettingsView(embedsNavigationStack: false)
             }
         }
         .id(selection)
@@ -475,7 +544,7 @@ struct InoreaderWorkspaceView: View {
             )
             .chromaCanvasBackground()
         } else if selection == .saved {
-            if let bm = selectedBookmark {
+            if let bm = activeNavState.activeBookmark {
                 NativeArticleReaderView(bookmark: bm, isEmbedded: true)
                     .id(bm.id)
             } else {
@@ -486,7 +555,7 @@ struct InoreaderWorkspaceView: View {
                 )
                 .chromaCanvasBackground()
             }
-        } else if let article = selectedArticle {
+        } else if let article = activeNavState.activeArticle {
             NativeArticleReaderView(article: article, isEmbedded: true)
                 .id(article.uniqueKey)
         } else {
@@ -503,7 +572,13 @@ struct InoreaderWorkspaceView: View {
                         .buttonStyle(.borderedProminent)
 
                         Button("Load Starter Feeds") {
-                            Task { await sync.addStarterFeeds(preferExtensionBrowser: settings.defaultOpenInExtensionBrowser, in: modelContext) }
+                            Task {
+                                await sync.addStarterFeeds(
+                                    preferExtensionBrowser: settings.defaultOpenInExtensionBrowser,
+                                    profileID: profileID,
+                                    in: modelContext
+                                )
+                            }
                         }
                         .buttonStyle(.bordered)
                     }

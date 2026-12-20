@@ -11,6 +11,7 @@ final class AppSettings {
         static let autoGrant = "autoGrantExtensionPermissions"
         static let seededBundled = "hasSeededBundledExtension"
         static let seededFeeds = "hasSeededStarterFeeds"
+        static let completedOnboarding = "hasCompletedOnboarding"
         static let streamLayout = "streamLayoutMode"
         static let readerTheme = "readerTheme"
         static let headlineDesign = "headlineDesign"
@@ -37,6 +38,9 @@ final class AppSettings {
     }
     var hasSeededStarterFeeds: Bool {
         didSet { UserDefaults.standard.set(hasSeededStarterFeeds, forKey: Key.seededFeeds) }
+    }
+    var hasCompletedOnboarding: Bool {
+        didSet { UserDefaults.standard.set(hasCompletedOnboarding, forKey: Key.completedOnboarding) }
     }
     var streamLayout: StreamLayoutMode {
         didSet { UserDefaults.standard.set(streamLayout.rawValue, forKey: Key.streamLayout) }
@@ -103,7 +107,13 @@ final class AppSettings {
         defaultOpenInExtensionBrowser = d.bool(forKey: Key.openInExtension)
         autoGrantExtensionPermissions = d.bool(forKey: Key.autoGrant)
         hasSeededBundledExtension = d.bool(forKey: Key.seededBundled)
-        hasSeededStarterFeeds = d.bool(forKey: Key.seededFeeds)
+        let seededFeeds = d.bool(forKey: Key.seededFeeds)
+        hasSeededStarterFeeds = seededFeeds
+        if d.object(forKey: Key.completedOnboarding) == nil {
+            hasCompletedOnboarding = seededFeeds
+        } else {
+            hasCompletedOnboarding = d.bool(forKey: Key.completedOnboarding)
+        }
         streamLayout = StreamLayoutMode(rawValue: d.string(forKey: Key.streamLayout) ?? "") ?? .magazine
         readerTheme = ReaderTheme(rawValue: d.string(forKey: Key.readerTheme) ?? "") ?? .system
         headlineDesign = HeadlineDesign(rawValue: d.string(forKey: Key.headlineDesign) ?? "") ?? .serif

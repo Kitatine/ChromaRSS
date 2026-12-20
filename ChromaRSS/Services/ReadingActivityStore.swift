@@ -22,6 +22,7 @@ final class ReadingActivityStore {
     private(set) var revision: Int = 0
 
     @ObservationIgnored private var persistToDisk: Bool = true
+    @ObservationIgnored private var pendingSaveTask: Task<Void, Never>?
     @ObservationIgnored private let storageURL: URL?
 
     private init() {
@@ -67,7 +68,7 @@ final class ReadingActivityStore {
         record.lastUpdatedAt = date
         recordsByDayKey[key] = record
         revision &+= 1
-        saveToDisk()
+        scheduleSaveToDisk()
         return true
     }
 
@@ -89,7 +90,7 @@ final class ReadingActivityStore {
             recordsByDayKey[key] = record
         }
         revision &+= 1
-        saveToDisk()
+        scheduleSaveToDisk()
     }
 
     func summary(weeks: Int = 26, referenceDate: Date = Date()) -> ReadingHeatmapSummary {
@@ -165,7 +166,23 @@ final class ReadingActivityStore {
         recordsByDayKey = decoded
     }
 
-    private func saveToDisk() {
+    func flushNow() {
+        pendingSaveTask?.cancel()
+        pendingSaveTask = nil
+        saveToDiskNow()
+    }
+
+    private func scheduleSaveToDisk() {
+        guard persistToDisk else { return }
+        pendingSaveTask?.cancel()
+        pendingSaveTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled else { return }
+            self?.saveToDiskNow()
+        }
+    }
+
+    private func saveToDiskNow() {
         guard persistToDisk, let storageURL else { return }
         let dirURL = storageURL.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)

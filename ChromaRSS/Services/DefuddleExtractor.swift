@@ -133,6 +133,11 @@ final class DefuddleExtractor: NSObject, WKNavigationDelegate {
         failInitialization()
     }
 
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard webView === self.webView else { return }
+        failInitialization()
+    }
+
     private func failInitialization() {
         isLoaded = false
         webView = nil

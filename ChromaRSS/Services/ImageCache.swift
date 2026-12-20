@@ -55,30 +55,93 @@ enum CompactDateFormatter {
     }
 }
 
+/// Caches normalized canonical URL keys so scrolling lists never re-parse `URLComponents`.
+@MainActor
+final class CanonicalURLCache {
+    static let shared = CanonicalURLCache()
+
+    private let cache: NSCache<NSString, NSString> = {
+        let c = NSCache<NSString, NSString>()
+        c.countLimit = 2000
+        return c
+    }()
+
+    func key(for rawURL: String) -> String {
+        guard !rawURL.isEmpty else { return "" }
+        let nsKey = rawURL as NSString
+        if let cached = cache.object(forKey: nsKey) {
+            return cached as String
+        }
+        let normalized = BookmarkMergeLogic.canonicalURLKey(for: rawURL)
+        cache.setObject(normalized as NSString, forKey: nsKey)
+        return normalized
+    }
+}
+
+private actor ImageDecodeLimiter {
+    private let maxConcurrent: Int
+    private var activeCount = 0
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    init(maxConcurrent: Int) {
+        self.maxConcurrent = max(1, maxConcurrent)
+    }
+
+    func acquire() async {
+        if activeCount < maxConcurrent {
+            activeCount += 1
+            return
+        }
+        await withCheckedContinuation { continuation in
+            waiters.append(continuation)
+        }
+    }
+
+    func release() {
+        if !waiters.isEmpty {
+            let next = waiters.removeFirst()
+            next.resume()
+        } else {
+            activeCount = max(0, activeCount - 1)
+        }
+    }
+}
+
 /// Memory + disk backed image cache that downsamples decoded images off the main thread.
 @MainActor
 final class ChromaImageCache {
     static let shared = ChromaImageCache()
 
+    private static let failureTTLSeconds: TimeInterval = 300
+    private static let maxFailureEntries = 500
+
     private let memoryCache: NSCache<NSString, ChromaPlatformImage> = {
         let c = NSCache<NSString, ChromaPlatformImage>()
-        c.countLimit = 300
+        c.countLimit = 600
         c.totalCostLimit = 48 * 1024 * 1024
         return c
     }()
 
+    private var failedURLs: [String: Date] = [:]
     private var inFlight: [String: Task<CGImage?, Never>] = [:]
+    private let decodeLimiter = ImageDecodeLimiter(maxConcurrent: 6)
 
     private let session: URLSession = {
         let config = URLSessionConfiguration.default
         config.urlCache = URLCache(
             memoryCapacity: 20 * 1024 * 1024,
-            diskCapacity: 100 * 1024 * 1024
+            diskCapacity: 50 * 1024 * 1024
         )
         config.requestCachePolicy = .returnCacheDataElseLoad
         config.timeoutIntervalForRequest = 12
         return URLSession(configuration: config)
     }()
+
+    func clearCache() {
+        memoryCache.removeAllObjects()
+        failedURLs.removeAll()
+        session.configuration.urlCache?.removeAllCachedResponses()
+    }
 
     func cachedImage(for url: URL, maxPixelSize: Int) -> Image? {
         let key = cacheKey(url: url, maxPixelSize: maxPixelSize)
@@ -86,10 +149,23 @@ final class ChromaImageCache {
         return Self.swiftUIImage(from: image)
     }
 
+    func isRecentlyFailed(url: URL, maxPixelSize: Int) -> Bool {
+        let key = cacheKey(url: url, maxPixelSize: maxPixelSize)
+        guard let failedAt = failedURLs[key] else { return false }
+        if Date().timeIntervalSince(failedAt) < Self.failureTTLSeconds {
+            return true
+        }
+        failedURLs.removeValue(forKey: key)
+        return false
+    }
+
     func loadImage(for url: URL, maxPixelSize: Int) async -> Image? {
         let key = cacheKey(url: url, maxPixelSize: maxPixelSize)
         if let cached = memoryCache.object(forKey: key as NSString) {
             return Self.swiftUIImage(from: cached)
+        }
+        if isRecentlyFailed(url: url, maxPixelSize: maxPixelSize) {
+            return nil
         }
 
         if let existingTask = inFlight[key] {
@@ -99,15 +175,21 @@ final class ChromaImageCache {
         }
 
         let session = self.session
+        let limiter = self.decodeLimiter
         let task = Task<CGImage?, Never> {
+            await limiter.acquire()
+            defer { Task { await limiter.release() } }
+            guard !Task.isCancelled else { return nil }
             var request = URLRequest(url: url)
             request.cachePolicy = .returnCacheDataElseLoad
             guard let (data, response) = try? await session.data(for: request) else { return nil }
+            guard !Task.isCancelled else { return nil }
             if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
                 return nil
             }
             return await Task.detached(priority: .utility) {
-                Self.decodeThumbnail(data: data, maxPixelSize: maxPixelSize)
+                guard !Task.isCancelled else { return nil }
+                return Self.decodeThumbnail(data: data, maxPixelSize: maxPixelSize)
             }.value
         }
 
@@ -116,10 +198,17 @@ final class ChromaImageCache {
         inFlight.removeValue(forKey: key)
 
         if let cgImage {
+            failedURLs.removeValue(forKey: key)
             let platformImg = Self.platformImage(from: cgImage)
             let cost = maxPixelSize * maxPixelSize * 4
             memoryCache.setObject(platformImg, forKey: key as NSString, cost: cost)
             return Self.swiftUIImage(from: platformImg)
+        }
+        if !Task.isCancelled {
+            if failedURLs.count >= Self.maxFailureEntries {
+                failedURLs.removeAll(keepingCapacity: true)
+            }
+            failedURLs[key] = Date()
         }
         return nil
     }
@@ -159,10 +248,17 @@ final class ChromaImageCache {
 /// Fast synchronous-hit cached image view eliminating scroll flicker and duplicate network requests.
 struct CachedAsyncImage<Placeholder: View>: View {
     let url: URL
-    var maxPixelSize: Int = 256
+    var maxPixelSize: Int
     @ViewBuilder var placeholder: () -> Placeholder
 
     @State private var loadedImage: Image?
+
+    init(url: URL, maxPixelSize: Int = 256, @ViewBuilder placeholder: @escaping () -> Placeholder) {
+        self.url = url
+        self.maxPixelSize = maxPixelSize
+        self.placeholder = placeholder
+        _loadedImage = State(initialValue: ChromaImageCache.shared.cachedImage(for: url, maxPixelSize: maxPixelSize))
+    }
 
     var body: some View {
         let resolved = loadedImage ?? ChromaImageCache.shared.cachedImage(for: url, maxPixelSize: maxPixelSize)
@@ -176,10 +272,19 @@ struct CachedAsyncImage<Placeholder: View>: View {
             }
         }
         .task(id: url) {
-            if ChromaImageCache.shared.cachedImage(for: url, maxPixelSize: maxPixelSize) != nil {
+            if let cached = ChromaImageCache.shared.cachedImage(for: url, maxPixelSize: maxPixelSize) {
+                if loadedImage == nil {
+                    loadedImage = cached
+                }
                 return
             }
-            loadedImage = await ChromaImageCache.shared.loadImage(for: url, maxPixelSize: maxPixelSize)
+            if ChromaImageCache.shared.isRecentlyFailed(url: url, maxPixelSize: maxPixelSize) {
+                return
+            }
+            let image = await ChromaImageCache.shared.loadImage(for: url, maxPixelSize: maxPixelSize)
+            if !Task.isCancelled, let image {
+                loadedImage = image
+            }
         }
     }
 }

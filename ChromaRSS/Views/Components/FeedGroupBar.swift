@@ -131,6 +131,7 @@ struct FeedGroupBar: View {
                     .padding(.horizontal, ChromaSpacing.m)
                     .padding(.vertical, ChromaSpacing.xs)
                 }
+                .clipped()
                 .onAppear {
                     if let selectedGroup {
                         proxy.scrollTo("group:\(selectedGroup)", anchor: .center)

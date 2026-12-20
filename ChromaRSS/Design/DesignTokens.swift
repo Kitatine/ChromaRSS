@@ -295,41 +295,42 @@ struct ChromaCanvasBackground: View {
                 let primaryOpacity = surfaceStyle == .liquidGlass ? (isDark ? 0.28 : 0.22) : (isDark ? 0.16 : 0.12)
                 let secondaryOpacity = surfaceStyle == .liquidGlass ? (isDark ? 0.22 : 0.18) : (isDark ? 0.12 : 0.10)
 
-                // Zero-blur radial glows match blurred ambient orbs without live GPU blur overhead.
-                RadialGradient(
-                    colors: [
-                        accent.color.opacity(primaryOpacity),
-                        accent.color.opacity(primaryOpacity * 0.42),
-                        .clear
-                    ],
-                    center: UnitPoint(x: 0.15, y: 0.12),
-                    startRadius: 10,
-                    endRadius: 340
-                )
-                .allowsHitTesting(false)
+                // Zero-blur radial glows flattened into one cached Metal texture for smooth 120Hz scrolling.
+                ZStack {
+                    RadialGradient(
+                        colors: [
+                            accent.color.opacity(primaryOpacity),
+                            accent.color.opacity(primaryOpacity * 0.42),
+                            .clear
+                        ],
+                        center: UnitPoint(x: 0.15, y: 0.12),
+                        startRadius: 10,
+                        endRadius: 340
+                    )
 
-                RadialGradient(
-                    colors: [
-                        accent.secondaryColor.opacity(secondaryOpacity),
-                        accent.secondaryColor.opacity(secondaryOpacity * 0.38),
-                        .clear
-                    ],
-                    center: UnitPoint(x: 0.88, y: 0.38),
-                    startRadius: 10,
-                    endRadius: 320
-                )
-                .allowsHitTesting(false)
+                    RadialGradient(
+                        colors: [
+                            accent.secondaryColor.opacity(secondaryOpacity),
+                            accent.secondaryColor.opacity(secondaryOpacity * 0.38),
+                            .clear
+                        ],
+                        center: UnitPoint(x: 0.88, y: 0.38),
+                        startRadius: 10,
+                        endRadius: 320
+                    )
 
-                RadialGradient(
-                    colors: [
-                        ChromaPalette.plum.opacity(secondaryOpacity * 0.85),
-                        ChromaPalette.plum.opacity(secondaryOpacity * 0.32),
-                        .clear
-                    ],
-                    center: UnitPoint(x: 0.28, y: 0.84),
-                    startRadius: 10,
-                    endRadius: 310
-                )
+                    RadialGradient(
+                        colors: [
+                            ChromaPalette.plum.opacity(secondaryOpacity * 0.85),
+                            ChromaPalette.plum.opacity(secondaryOpacity * 0.32),
+                            .clear
+                        ],
+                        center: UnitPoint(x: 0.28, y: 0.84),
+                        startRadius: 10,
+                        endRadius: 310
+                    )
+                }
+                .drawingGroup()
                 .allowsHitTesting(false)
             }
         }
@@ -355,19 +356,23 @@ private struct ChromaCardSurfaceModifier: ViewModifier {
         switch surfaceStyle {
         case .solid:
             content
-                .background(isSelected ? accent.color.opacity(0.10) : theme.surfaceColor, in: shape)
+                .background {
+                    shape
+                        .fill(isSelected ? accent.color.opacity(0.10) : theme.surfaceColor)
+                        .shadow(color: Color.black.opacity(isDark ? 0.18 : 0.04), radius: 3, y: 1.5)
+                }
                 .overlay(
                     shape.strokeBorder(isSelected ? accent.color.opacity(0.65) : theme.borderColor,
                                        lineWidth: isSelected ? 1.5 : 1)
                 )
-                .shadow(color: Color.black.opacity(isDark ? 0.20 : 0.04), radius: 4, y: 2)
 
         case .frostedGlass:
             content
-                .background(
-                    (isSelected ? accent.color.opacity(0.14) : theme.surfaceColor.opacity(isDark ? 0.78 : 0.86)),
-                    in: shape
-                )
+                .background {
+                    shape
+                        .fill(isSelected ? accent.color.opacity(0.14) : theme.surfaceColor.opacity(isDark ? 0.78 : 0.86))
+                        .shadow(color: Color.black.opacity(isDark ? 0.22 : 0.05), radius: 4, y: 2)
+                }
                 .overlay(
                     shape.strokeBorder(
                         isSelected
@@ -385,24 +390,26 @@ private struct ChromaCardSurfaceModifier: ViewModifier {
                         lineWidth: isSelected ? 1.5 : 1
                     )
                 )
-                .shadow(color: Color.black.opacity(isDark ? 0.24 : 0.05), radius: 5, y: 2)
 
         case .liquidGlass:
             content
-                .background(theme.surfaceColor.opacity(isDark ? 0.68 : 0.78), in: shape)
-                .overlay {
-                    shape.fill(
-                        LinearGradient(
-                            colors: [
-                                Color.white.opacity(isDark ? 0.10 : 0.42),
-                                (isSelected ? accent.color.opacity(0.16) : accent.color.opacity(0.05)),
-                                Color.clear
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
+                .background {
+                    ZStack {
+                        shape
+                            .fill(theme.surfaceColor.opacity(isDark ? 0.68 : 0.78))
+                            .shadow(color: Color.black.opacity(isDark ? 0.22 : 0.05), radius: 4, y: 2)
+                        shape.fill(
+                            LinearGradient(
+                                colors: [
+                                    Color.white.opacity(isDark ? 0.10 : 0.42),
+                                    (isSelected ? accent.color.opacity(0.16) : accent.color.opacity(0.05)),
+                                    Color.clear
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
                         )
-                    )
-                    .allowsHitTesting(false)
+                    }
                 }
                 .overlay(
                     shape.strokeBorder(
@@ -422,7 +429,6 @@ private struct ChromaCardSurfaceModifier: ViewModifier {
                         lineWidth: isSelected ? 1.6 : 1.2
                     )
                 )
-                .shadow(color: Color.black.opacity(isDark ? 0.26 : 0.06), radius: 6, y: 2)
         }
     }
 }
@@ -443,12 +449,15 @@ private struct ChromaPillSurfaceModifier: ViewModifier {
         if isSelected {
             content
                 .foregroundStyle(.white)
-                .background(accent.color.gradient, in: Capsule())
+                .background {
+                    Capsule()
+                        .fill(accent.color.gradient)
+                        .shadow(color: accent.color.opacity(surfaceStyle == .solid ? 0.14 : 0.24), radius: 4, y: 2)
+                }
                 .overlay(
                     Capsule()
                         .strokeBorder(Color.white.opacity(surfaceStyle == .solid ? 0 : 0.32), lineWidth: 1)
                 )
-                .shadow(color: accent.color.opacity(surfaceStyle == .solid ? 0.14 : 0.24), radius: 4, y: 2)
         } else if surfaceStyle == .solid {
             content
                 .foregroundStyle(.primary)

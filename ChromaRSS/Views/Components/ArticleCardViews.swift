@@ -40,8 +40,16 @@ struct SmartStreamTile: View {
     }
 }
 
+struct FeedDisplayMeta: Equatable, Sendable {
+    let title: String
+    let folderName: String?
+    let siteURL: String?
+    let iconURL: String?
+}
+
 struct MagazineArticleRow: View {
     let article: Article
+    var feedMeta: FeedDisplayMeta? = nil
     var isSelected: Bool = false
     var isBookmarked: Bool = false
     var onQuickBookmark: (() -> Void)? = nil
@@ -53,6 +61,7 @@ struct MagazineArticleRow: View {
         VStack(alignment: .leading, spacing: ChromaSpacing.xs) {
             ArticleSourceLine(
                 article: article,
+                feedMeta: feedMeta,
                 isBookmarked: isBookmarked,
                 onQuickBookmark: onQuickBookmark
             )
@@ -93,6 +102,7 @@ struct MagazineArticleRow: View {
 
 struct HeroCardArticleView: View {
     let article: Article
+    var feedMeta: FeedDisplayMeta? = nil
     var isSelected: Bool = false
     var isBookmarked: Bool = false
     var onOpen: (() -> Void)? = nil
@@ -115,7 +125,7 @@ struct HeroCardArticleView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     heroBanner
                     VStack(alignment: .leading, spacing: ChromaSpacing.xs) {
-                        ArticleSourceLine(article: article)
+                        ArticleSourceLine(article: article, feedMeta: feedMeta)
 
                         Text(article.title)
                             .font(.title3.bold())
@@ -198,6 +208,7 @@ struct HeroCardArticleView: View {
 
 struct CompactArticleRow: View {
     let article: Article
+    var feedMeta: FeedDisplayMeta? = nil
     var isSelected: Bool = false
     var isBookmarked: Bool = false
     var onQuickBookmark: (() -> Void)? = nil
@@ -211,6 +222,10 @@ struct CompactArticleRow: View {
     }
 
     var body: some View {
+        let resolvedTitle = feedMeta?.title ?? article.feed?.title ?? article.title
+        let resolvedSiteURL = feedMeta?.siteURL ?? article.feed?.siteURL
+        let resolvedIconURL = feedMeta?.iconURL ?? article.feed?.iconURL
+
         HStack(spacing: ChromaSpacing.s) {
             Circle()
                 .fill(article.isRead ? Color.clear : accent.color)
@@ -218,10 +233,10 @@ struct CompactArticleRow: View {
                 .accessibilityHidden(true)
 
             FeedAvatarView(
-                title: article.feed?.title ?? article.title,
-                siteURL: article.feed?.siteURL,
+                title: resolvedTitle,
+                siteURL: resolvedSiteURL,
                 feedURL: article.feedURL,
-                iconURL: article.feed?.iconURL,
+                iconURL: resolvedIconURL,
                 size: 20
             )
 
@@ -261,6 +276,7 @@ struct CompactArticleRow: View {
 
 private struct ArticleSourceLine: View {
     let article: Article
+    var feedMeta: FeedDisplayMeta? = nil
     var isBookmarked: Bool = false
     var onQuickBookmark: (() -> Void)? = nil
     @Environment(\.chromaAccent) private var accent
@@ -270,6 +286,11 @@ private struct ArticleSourceLine: View {
     }
 
     var body: some View {
+        let resolvedTitle = feedMeta?.title ?? article.feed?.title ?? "Subscription"
+        let resolvedFolder = feedMeta != nil ? feedMeta?.folderName : article.feed?.folderName
+        let resolvedSiteURL = feedMeta != nil ? feedMeta?.siteURL : article.feed?.siteURL
+        let resolvedIconURL = feedMeta != nil ? feedMeta?.iconURL : article.feed?.iconURL
+
         HStack(spacing: 6) {
             if !article.isRead {
                 Circle()
@@ -278,17 +299,17 @@ private struct ArticleSourceLine: View {
                     .accessibilityHidden(true)
             }
             FeedAvatarView(
-                title: article.feed?.title ?? article.title,
-                siteURL: article.feed?.siteURL,
+                title: resolvedTitle,
+                siteURL: resolvedSiteURL,
                 feedURL: article.feedURL,
-                iconURL: article.feed?.iconURL,
+                iconURL: resolvedIconURL,
                 size: 18
             )
-            Text(article.feed?.title ?? "Subscription")
+            Text(resolvedTitle)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
-            if let folder = article.feed?.folderName, !folder.isEmpty {
+            if let folder = resolvedFolder, !folder.isEmpty {
                 Text(folder)
                     .font(.caption)
                     .foregroundStyle(.secondary)

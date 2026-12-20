@@ -1,11 +1,15 @@
 import SwiftUI
+import SwiftData
 import PhotosUI
 import UniformTypeIdentifiers
+import ChromaRSSCore
 
 struct ManageProfilesSheet: View {
     let initialMode: ManageProfilesMode
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(AppSettings.self) private var settings
+    @Environment(FeedSyncService.self) private var syncService
     @Environment(ProfileManager.self) private var profileManager
     @Environment(\.chromaTheme) private var theme
     @Environment(\.chromaAccent) private var accent
@@ -28,6 +32,7 @@ struct ManageProfilesSheet: View {
     @State private var fileImporterForEdit = false
     @State private var importError: String?
     @State private var pendingDeleteProfile: FeedProfile?
+    @State private var cachedFeedCounts: [String: Int] = [:]
     @State private var hasAppliedInitialFocus = false
     @FocusState private var isNewNameFocused: Bool
 
@@ -49,13 +54,17 @@ struct ManageProfilesSheet: View {
                         editProfileCard(editing)
                     } else if initialMode == .createBlank {
                         createBlankCard
+                        presetProfilesCard
                         profilesListCard
                     } else {
                         profilesListCard
+                        presetProfilesCard
                         createBlankCard
                     }
                 }
                 .padding(ChromaSpacing.m)
+                .frame(maxWidth: 640)
+                .frame(maxWidth: .infinity)
             }
             .chromaCanvasBackground()
             .navigationTitle(editingProfile != nil ? "Edit Profile" : (initialMode == .createBlank ? "New Blank Profile" : "Reading Profiles"))
@@ -82,10 +91,11 @@ struct ManageProfilesSheet: View {
                 presenting: pendingDeleteProfile
             ) { profile in
                 Button("Delete \"\(profile.name)\"", role: .destructive) {
-                    withAnimation(.snappy(duration: 0.2)) {
-                        profileManager.deleteProfile(id: profile.id)
-                    }
+                    let targetID = profile.id
                     pendingDeleteProfile = nil
+                    profileManager.deleteProfile(id: targetID)
+                    cachedFeedCounts.removeValue(forKey: targetID)
+                    reloadFeedCounts()
                 }
                 Button("Cancel", role: .cancel) {
                     pendingDeleteProfile = nil
@@ -120,11 +130,15 @@ struct ManageProfilesSheet: View {
                 }
             }
             .onAppear {
+                reloadFeedCounts()
                 guard !hasAppliedInitialFocus else { return }
                 hasAppliedInitialFocus = true
                 if initialMode == .createBlank {
                     isNewNameFocused = true
                 }
+            }
+            .onChange(of: profileManager.profiles.map(\.id)) { _, _ in
+                reloadFeedCounts()
             }
         }
         #if os(macOS)
@@ -132,6 +146,90 @@ struct ManageProfilesSheet: View {
         #else
         .presentationDetents([.large])
         #endif
+    }
+
+    private var presetProfilesCard: some View {
+        VStack(alignment: .leading, spacing: ChromaSpacing.s) {
+            HStack {
+                Label("Preset Profiles", systemImage: "sparkles.rectangle.stack")
+                    .font(.headline)
+                Spacer()
+                Button("Browse All…") {
+                    dismiss()
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(150))
+                        profileManager.isShowingOnboarding = true
+                    }
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(accent.color)
+                .buttonStyle(.plain)
+            }
+
+            Text("One-tap curated profiles with organized folders and starter feeds.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: ChromaSpacing.s) {
+                    ForEach(ProfilePreset.all) { preset in
+                        let presetAccent = AccentStyle(rawValue: preset.accentStyleName) ?? .indigo
+                        Button {
+                            let created = profileManager.createPresetProfile(
+                                from: preset,
+                                preferExtensionBrowser: settings.defaultOpenInExtensionBrowser,
+                                switchImmediately: true
+                            )
+                            let targetContext = profileManager.container(for: created).mainContext
+                            let pid = created.id
+                            Task {
+                                let feeds = (try? targetContext.fetch(FetchDescriptor<Feed>(predicate: #Predicate { $0.profileID == pid }))) ?? []
+                                await syncService.refreshAll(feeds: feeds, in: targetContext)
+                            }
+                            dismiss()
+                        } label: {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: preset.icon)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 26, height: 26)
+                                        .background(presetAccent.color.gradient, in: RoundedRectangle(cornerRadius: 7))
+                                    Text(preset.name)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    if preset.badge != nil {
+                                        Spacer(minLength: 2)
+                                        Image(systemName: "star.fill")
+                                            .font(.caption2)
+                                            .foregroundStyle(presetAccent.color)
+                                    }
+                                }
+                                Text("\(preset.feeds.count) feeds · \(preset.folderNames.count) groups")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(presetAccent.color)
+                                Text(preset.tagline)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
+                            }
+                            .frame(width: 176, alignment: .leading)
+                            .padding(ChromaSpacing.s)
+                            .background(theme.elevatedColor.opacity(0.72), in: RoundedRectangle(cornerRadius: ChromaRadius.m))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: ChromaRadius.m)
+                                    .strokeBorder(presetAccent.color.opacity(0.28), lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .padding(ChromaSpacing.m)
+        .chromaCardSurface(theme: theme, cornerRadius: ChromaRadius.l)
     }
 
     private var createBlankCard: some View {
@@ -247,9 +345,17 @@ struct ManageProfilesSheet: View {
         .chromaCardSurface(theme: theme, cornerRadius: ChromaRadius.l)
     }
 
+    private func reloadFeedCounts() {
+        var counts: [String: Int] = [:]
+        for profile in profileManager.profiles {
+            counts[profile.id] = profileManager.feedCount(for: profile)
+        }
+        cachedFeedCounts = counts
+    }
+
     private func profileRow(_ profile: FeedProfile) -> some View {
         let isActive = profile.id == profileManager.activeProfileID
-        let count = profileManager.feedCount(for: profile)
+        let count = cachedFeedCounts[profile.id] ?? 0
 
         return HStack(spacing: ChromaSpacing.s) {
             Button {

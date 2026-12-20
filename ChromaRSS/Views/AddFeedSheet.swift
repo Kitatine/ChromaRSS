@@ -10,8 +10,14 @@ struct AddFeedSheet: View {
     @Environment(\.chromaTheme) private var theme
     @Environment(FeedSyncService.self) private var sync
     @Environment(AppSettings.self) private var settings
+    @Environment(ProfileManager.self) private var profileManager
 
-    @Query(sort: \Feed.title) private var existingFeeds: [Feed]
+    @Query(sort: \Feed.title) private var allFeeds: [Feed]
+
+    private var existingFeeds: [Feed] {
+        let pid = profileManager.activeProfileID
+        return allFeeds.filter { $0.profileID == pid }
+    }
 
     @State private var urlText = ""
     @State private var folder = ""
@@ -407,6 +413,7 @@ struct AddFeedSheet: View {
                     urlInput: trimmed,
                     folderName: folder,
                     preferExtensionBrowser: preferExtension,
+                    profileID: profileManager.activeProfileID,
                     in: modelContext
                 )
                 onSubscribed?(feed)
@@ -433,6 +440,7 @@ struct AddFeedSheet: View {
                     urlInput: urlString,
                     folderName: folderName,
                     preferExtensionBrowser: preferExtension,
+                    profileID: profileManager.activeProfileID,
                     in: modelContext
                 )
                 onSubscribed?(feed)
@@ -450,7 +458,11 @@ struct AddFeedSheet: View {
         errorText = nil
         addedStatusText = nil
         Task {
-            await sync.addStarterFeeds(preferExtensionBrowser: preferExtension, in: modelContext)
+            await sync.addStarterFeeds(
+                preferExtensionBrowser: preferExtension,
+                profileID: profileManager.activeProfileID,
+                in: modelContext
+            )
             if let err = sync.lastError {
                 errorText = err
             } else {

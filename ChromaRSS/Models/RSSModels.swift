@@ -1,9 +1,13 @@
 import Foundation
 import SwiftData
+import ChromaRSSCore
 
 @Model
 final class Feed {
-    @Attribute(.unique) var feedURL: String
+    #Index<Feed>([\.profileID, \.feedURL], [\.profileID, \.title])
+
+    var profileID: String = FeedProfile.defaultID
+    var feedURL: String
     var title: String
     var siteURL: String?
     var feedDescription: String?
@@ -14,8 +18,17 @@ final class Feed {
     var createdAt: Date
     @Relationship(deleteRule: .cascade, inverse: \Article.feed) var articles: [Article] = []
 
-    init(feedURL: String, title: String, siteURL: String? = nil, feedDescription: String? = nil, iconURL: String? = nil,
-         folderName: String? = nil, preferExtensionBrowser: Bool = true) {
+    init(
+        feedURL: String,
+        title: String,
+        siteURL: String? = nil,
+        feedDescription: String? = nil,
+        iconURL: String? = nil,
+        folderName: String? = nil,
+        preferExtensionBrowser: Bool = true,
+        profileID: String = FeedProfile.defaultID
+    ) {
+        self.profileID = profileID
         self.feedURL = feedURL
         self.title = title
         self.siteURL = siteURL
@@ -31,9 +44,10 @@ final class Feed {
 
 @Model
 final class Article {
-    #Index<Article>([\.feedURL, \.sortDate], [\.sortDate], [\.isRead], [\.isStarred])
+    #Index<Article>([\.profileID, \.sortDate], [\.profileID, \.feedURL, \.sortDate], [\.profileID, \.isRead], [\.profileID, \.isStarred])
 
     @Attribute(.unique) var uniqueKey: String
+    var profileID: String = FeedProfile.defaultID
     var feedURL: String
     var guid: String
     var title: String
@@ -48,9 +62,20 @@ final class Article {
     var isStarred: Bool
     var feed: Feed?
 
-    init(feedURL: String, guid: String, title: String, link: String, author: String? = nil, summary: String? = nil,
-         contentHTML: String? = nil, imageURL: String? = nil, publishedAt: Date? = nil) {
-        self.uniqueKey = "\(feedURL)|\(guid)"
+    init(
+        feedURL: String,
+        guid: String,
+        title: String,
+        link: String,
+        author: String? = nil,
+        summary: String? = nil,
+        contentHTML: String? = nil,
+        imageURL: String? = nil,
+        publishedAt: Date? = nil,
+        profileID: String = FeedProfile.defaultID
+    ) {
+        self.profileID = profileID
+        self.uniqueKey = Self.makeUniqueKey(profileID: profileID, feedURL: feedURL, guid: guid)
         self.feedURL = feedURL
         self.guid = guid
         self.title = title
@@ -63,6 +88,10 @@ final class Article {
         self.sortDate = publishedAt ?? Date()
         self.isRead = false
         self.isStarred = false
+    }
+
+    static func makeUniqueKey(profileID: String, feedURL: String, guid: String) -> String {
+        profileID == FeedProfile.defaultID ? "\(feedURL)|\(guid)" : "\(profileID)|\(feedURL)|\(guid)"
     }
 
     var resolvedURL: URL? {
@@ -120,9 +149,11 @@ enum BookmarkTagCodec {
 
 @Model
 final class BookmarkItem {
-    #Index<BookmarkItem>([\.createdAt], [\.url])
+    #Index<BookmarkItem>([\.profileID, \.createdAt], [\.profileID, \.canonicalURL])
 
     @Attribute(.unique) var id: UUID
+    var profileID: String = FeedProfile.defaultID
+    var canonicalURL: String = ""
     var url: String
     var title: String
     var sourceName: String?
@@ -143,10 +174,14 @@ final class BookmarkItem {
         tags: [String] = [],
         imageURL: String? = nil,
         cachedContentHTML: String? = nil,
-        createdAt: Date = Date()
+        createdAt: Date = Date(),
+        profileID: String = FeedProfile.defaultID
     ) {
+        let trimmedURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
         self.id = id
-        self.url = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.profileID = profileID
+        self.url = trimmedURL
+        self.canonicalURL = BookmarkMergeLogic.canonicalURLKey(for: trimmedURL)
         self.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         self.sourceName = sourceName?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.snippetText = snippetText?.trimmingCharacters(in: .whitespacesAndNewlines)

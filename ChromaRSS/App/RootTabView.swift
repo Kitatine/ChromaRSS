@@ -7,9 +7,14 @@ struct RootTabView: View {
     @Environment(ProfileManager.self) private var profileManager
     @Environment(\.horizontalSizeClass) private var sizeClass
 
-    @Query(sort: \Feed.title) private var feeds: [Feed]
+    @Query(sort: \Feed.title) private var allFeeds: [Feed]
 
-    @State private var streamSelection: WorkspaceSidebarItem = RootTabView.initialStreamSelection()
+    private var feeds: [Feed] {
+        let pid = profileManager.activeProfileID
+        return allFeeds.filter { $0.profileID == pid }
+    }
+
+    @State private var navState = WorkspaceNavigationState(initialSelection: RootTabView.initialStreamSelection())
     @State private var isDrawerOpen: Bool = CommandLine.arguments.contains("--sim-open-drawer")
     @State private var hasAppliedLaunchTab = false
 
@@ -18,10 +23,12 @@ struct RootTabView: View {
         @Bindable var p = profileManager
         Group {
             #if os(macOS)
-            InoreaderWorkspaceView()
+            InoreaderWorkspaceView(profileID: profileManager.activeProfileID, navState: navState)
+                .id(profileManager.activeProfileID)
             #else
             if sizeClass == .regular {
-                InoreaderWorkspaceView()
+                InoreaderWorkspaceView(profileID: profileManager.activeProfileID, navState: navState)
+                    .id(profileManager.activeProfileID)
             } else {
                 compactWithDrawer
                     .sheet(item: $m.optionsRequest) { request in
@@ -33,14 +40,42 @@ struct RootTabView: View {
             }
             #endif
         }
-        .sheet(item: $p.presentedSheetMode) { mode in
-            ManageProfilesSheet(initialMode: mode)
-        }
         .onAppear {
             guard !hasAppliedLaunchTab else { return }
             hasAppliedLaunchTab = true
             if CommandLine.arguments.contains("--sim-open-bookmarks") {
                 profileManager.activeTab = "bookmarks"
+                navState.syncFromCompactTab("bookmarks")
+            } else if sizeClass == .regular {
+                navState.syncFromCompactTab(profileManager.activeTab)
+            }
+        }
+        .onChange(of: profileManager.activeTab) { _, newTab in
+            navState.syncFromCompactTab(newTab)
+        }
+        .onChange(of: navState.sidebarSelection) { _, newSelection in
+            if WorkspaceNavigationState.isStreamItem(newSelection) {
+                navState.lastStreamSelection = newSelection
+            }
+        }
+        .onChange(of: profileManager.activeProfileID) { _, _ in
+            isDrawerOpen = false
+            navState.activeArticle = nil
+            navState.activeBookmark = nil
+            switch navState.sidebarSelection {
+            case .feed, .folder:
+                navState.sidebarSelection = .all
+                navState.lastStreamSelection = .all
+            default:
+                break
+            }
+        }
+        .onChange(of: sizeClass) { _, newSizeClass in
+            if newSizeClass == .regular {
+                isDrawerOpen = false
+                navState.syncFromCompactTab(profileManager.activeTab)
+            } else {
+                navState.syncToCompactTab(for: navState.sidebarSelection, profileManager: profileManager)
             }
         }
         .environment(\.chromaTheme, settings.readerTheme)
@@ -66,7 +101,7 @@ struct RootTabView: View {
 
                     DrawerOverlayHost(
                         drawerWidth: drawerWidth,
-                        streamSelection: $streamSelection,
+                        streamSelection: $navState.sidebarSelection,
                         isDrawerOpen: $isDrawerOpen,
                         onSelectTab: { tab in
                             profileManager.activeTab = tab
@@ -85,19 +120,21 @@ struct RootTabView: View {
             Tab("Stream", systemImage: "newspaper.fill", value: "stream") {
                 NavigationStack {
                     streamDestinationView
-                        .id(streamSelection)
+                        .id("\(profileManager.activeProfileID)|\(navState.sidebarSelection)")
                         .overlay(alignment: .leading) {
                             // Placed inside NavigationStack's root view so pushing a reader detail
                             // view covers and removes this swipe zone from hit-testing.
                             if !isDrawerOpen {
                                 Color.clear
-                                    .frame(width: 20)
+                                    .frame(width: 14)
                                     .frame(maxHeight: .infinity)
                                     .contentShape(Rectangle())
-                                    .gesture(
-                                        DragGesture(minimumDistance: 12, coordinateSpace: .local)
+                                    .simultaneousGesture(
+                                        DragGesture(minimumDistance: 18, coordinateSpace: .local)
                                             .onEnded { value in
-                                                if value.translation.width > 36 && abs(value.translation.width) > abs(value.translation.height) {
+                                                let dx = value.translation.width
+                                                let dy = value.translation.height
+                                                if dx > 40 && abs(dx) > abs(dy) * 1.8 && abs(dy) < 36 {
                                                     openDrawer()
                                                 }
                                             }
@@ -108,11 +145,17 @@ struct RootTabView: View {
             }
             Tab("Bookmarks", systemImage: "bookmark.fill", value: "bookmarks") {
                 NavigationStack {
-                    BookmarksView(onOpenDrawer: openDrawer)
+                    BookmarksView(
+                        profileID: profileManager.activeProfileID,
+                        pushedBookmark: $navState.activeBookmark,
+                        onOpenDrawer: openDrawer
+                    )
+                    .id(profileManager.activeProfileID)
                 }
             }
             Tab("Library", systemImage: "square.grid.2x2.fill", value: "library") {
-                FeedsListView()
+                FeedsListView(profileID: profileManager.activeProfileID)
+                    .id(profileManager.activeProfileID)
             }
             Tab("Plugins", systemImage: "puzzlepiece.extension.fill", value: "plugins") {
                 ExtensionManagerView()
@@ -125,11 +168,14 @@ struct RootTabView: View {
 
     @ViewBuilder
     private var streamDestinationView: some View {
-        switch streamSelection {
+        let pid = profileManager.activeProfileID
+        switch navState.sidebarSelection {
         case .unread:
             ArticleListView(
                 scope: .unread,
                 title: "Unread",
+                profileID: pid,
+                pushedArticle: $navState.activeArticle,
                 showEmptyStarterButton: true,
                 onOpenDrawer: openDrawer
             )
@@ -137,20 +183,24 @@ struct RootTabView: View {
             ArticleListView(
                 scope: .today,
                 title: "Today",
+                profileID: pid,
+                pushedArticle: $navState.activeArticle,
                 showEmptyStarterButton: true,
                 onOpenDrawer: openDrawer
             )
         case .saved:
-            BookmarksView(onOpenDrawer: openDrawer)
+            BookmarksView(profileID: pid, pushedBookmark: $navState.activeBookmark, onOpenDrawer: openDrawer)
         case .folder(let folderName):
             ArticleListView(
                 scope: .folder(folderName),
                 title: folderName,
+                profileID: pid,
+                pushedArticle: $navState.activeArticle,
                 onOpenDrawer: openDrawer,
                 onFeedDeleted: { _ in
                     let stillHasFeeds = feeds.contains { FeedGrouping.folderName(for: $0) == folderName }
                     if !stillHasFeeds {
-                        streamSelection = .all
+                        navState.sidebarSelection = .all
                     }
                 }
             )
@@ -159,10 +209,12 @@ struct RootTabView: View {
             ArticleListView(
                 scope: .feed(url),
                 title: feedTitle,
+                profileID: pid,
+                pushedArticle: $navState.activeArticle,
                 onOpenDrawer: openDrawer,
                 onFeedDeleted: { deletedURL in
                     if deletedURL == url {
-                        streamSelection = .all
+                        navState.sidebarSelection = .all
                     }
                 }
             )
@@ -170,6 +222,8 @@ struct RootTabView: View {
             ArticleListView(
                 scope: .all,
                 title: "ChromaRSS",
+                profileID: pid,
+                pushedArticle: $navState.activeArticle,
                 showEmptyStarterButton: true,
                 enableGroupSwitcher: true,
                 onOpenDrawer: openDrawer
@@ -200,6 +254,13 @@ struct RootTabView: View {
     }
 }
 
+/// Non-observable gesture coordination box so row swipe state changes never trigger drawer/host body re-renders.
+@MainActor
+final class DrawerGestureGate {
+    var isRowSwipeActive: Bool = false
+    var hasExpandedActions: Bool = false
+}
+
 /// Isolates active drag translation state so swiping the drawer does not re-render the main tab hierarchy.
 private struct DrawerOverlayHost: View {
     let drawerWidth: CGFloat
@@ -208,25 +269,26 @@ private struct DrawerOverlayHost: View {
     var onSelectTab: (String) -> Void
     var onClose: () -> Void
 
+    @Environment(ProfileManager.self) private var profileManager
     @State private var dragOffset: CGFloat = 0
-    @State private var isRowSwipeActive = false
-    @State private var hasExpandedFeedActions = false
+    @State private var gestureGate = DrawerGestureGate()
     @State private var blockDrawerDrag = false
 
     var body: some View {
         InoreaderDrawerView(
+            profileID: profileManager.activeProfileID,
             selection: $streamSelection,
             isPresented: $isDrawerOpen,
             onSelectTab: onSelectTab,
-            isRowSwipeActive: $isRowSwipeActive,
-            hasExpandedActions: $hasExpandedFeedActions
+            gestureGate: gestureGate
         )
+        .id(profileManager.activeProfileID)
         .frame(width: drawerWidth)
         .offset(x: min(0, dragOffset))
         .simultaneousGesture(
             DragGesture(minimumDistance: 28, coordinateSpace: .local)
                 .onChanged { value in
-                    if isRowSwipeActive || hasExpandedFeedActions {
+                    if gestureGate.isRowSwipeActive || gestureGate.hasExpandedActions {
                         blockDrawerDrag = true
                         dragOffset = 0
                         return
@@ -239,7 +301,7 @@ private struct DrawerOverlayHost: View {
                 }
                 .onEnded { value in
                     defer { blockDrawerDrag = false }
-                    if blockDrawerDrag || isRowSwipeActive || hasExpandedFeedActions {
+                    if blockDrawerDrag || gestureGate.isRowSwipeActive || gestureGate.hasExpandedActions {
                         dragOffset = 0
                         return
                     }
