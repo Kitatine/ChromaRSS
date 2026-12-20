@@ -121,8 +121,14 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
         didBootstrap = true
         loadRegistry()
         cleanupOrphanedDirectories()
-        if !settings.hasSeededBundledExtension || (!records.contains(where: { $0.isBundled }) && !settings.hasSeededBundledExtension) {
-            await seedBundledExtension()
+        let existingBundled = records.first(where: { $0.id == Self.bundledID })
+        let needsBundledUpgrade: Bool = {
+            guard let bundledVer = bundledExtensionVersion() else { return false }
+            guard let existingBundled else { return !settings.hasSeededBundledExtension }
+            return existingBundled.version != bundledVer
+        }()
+        if !settings.hasSeededBundledExtension || needsBundledUpgrade {
+            await seedBundledExtension(preservingEnabled: existingBundled?.isEnabled ?? true)
         }
         if records.contains(where: { !$0.isBundled && $0.isEnabled }),
            let bundledIdx = records.firstIndex(where: { $0.id == Self.bundledID && $0.isEnabled }) {
@@ -158,7 +164,16 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
         }
     }
 
-    private func seedBundledExtension() async {
+    private func bundledExtensionVersion() -> String? {
+        guard let src = Bundle.main.url(forResource: "bilingual-helper", withExtension: nil) else { return nil }
+        let manifestURL = src.appendingPathComponent("manifest.json")
+        guard let data = try? Data(contentsOf: manifestURL),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let version = json["version"] as? String else { return nil }
+        return version
+    }
+
+    private func seedBundledExtension(preservingEnabled: Bool = true) async {
         guard let src = Bundle.main.url(forResource: "bilingual-helper", withExtension: nil) else { return }
         let dest = extensionsDir.appendingPathComponent(Self.bundledID, isDirectory: true)
         try? FileManager.default.removeItem(at: dest)
@@ -168,7 +183,7 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
             let record = InstalledExtensionRecord(
                 id: Self.bundledID, name: info.name, version: info.version, descriptionText: info.description,
                 manifestVersion: info.manifestVersion, manifestRelativePath: relativePath(of: info.manifestDirectoryURL, in: dest),
-                isEnabled: true, wasPatchedForiOS: info.wasPatchedForiOS, isBundled: true, installedAt: Date())
+                isEnabled: preservingEnabled, wasPatchedForiOS: info.wasPatchedForiOS, isBundled: true, installedAt: Date())
             records.removeAll { $0.id == record.id }
             records.append(record)
             saveRegistry()
@@ -600,20 +615,37 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
     func webExtensionController(_ controller: WKWebExtensionController, presentActionPopup action: WKWebExtension.Action,
                                 for context: WKWebExtensionContext, completionHandler: @escaping ((any Error)?) -> Void) {
         #if os(iOS)
-        dismissPresentedPopupIfNeeded()
-        guard let vc = action.popupViewController, let top = Self.topViewController() else {
+        guard let vc = action.popupViewController else {
             completionHandler(nil)
             return
         }
-        vc.modalPresentationStyle = .pageSheet
-        if let sheet = vc.sheetPresentationController {
-            sheet.detents = [.medium(), .large()]
-            sheet.prefersGrabberVisible = true
+        guard vc.presentingViewController == nil else {
+            completionHandler(nil)
+            return
         }
-        action.popupWebView?.isInspectable = true
-        presentedPopupController = vc
-        presentedPopupAction = action
-        top.present(vc, animated: true) { completionHandler(nil) }
+        let prevAction = presentedPopupAction
+        let prevController = presentedPopupController
+        if let existing = prevController, existing !== vc, existing.presentingViewController != nil {
+            if let prevAction, prevAction !== action {
+                prevAction.closePopup()
+            }
+            presentedPopupAction = nil
+            presentedPopupController = nil
+            existing.dismiss(animated: false) { [weak self] in
+                guard let self else {
+                    completionHandler(nil)
+                    return
+                }
+                self.presentPopupViewController(vc, action: action, completionHandler: completionHandler)
+            }
+            return
+        }
+        if let prevAction, prevAction !== action {
+            prevAction.closePopup()
+        }
+        presentedPopupAction = nil
+        presentedPopupController = nil
+        presentPopupViewController(vc, action: action, completionHandler: completionHandler)
         #elseif os(macOS)
         if let popover = action.popupPopover,
            let window = NSApplication.shared.keyWindow ?? NSApplication.shared.windows.first,
@@ -626,6 +658,37 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
     }
 
     #if os(iOS)
+    private func presentPopupViewController(_ vc: UIViewController, action: WKWebExtension.Action,
+                                            completionHandler: @escaping ((any Error)?) -> Void) {
+        guard vc.presentingViewController == nil,
+              let top = Self.topViewController(),
+              !top.isBeingDismissed,
+              let anchorView = top.view else {
+            completionHandler(nil)
+            return
+        }
+        if let popover = vc.popoverPresentationController {
+            popover.sourceView = anchorView
+            let x = max(16, anchorView.bounds.maxX - anchorView.safeAreaInsets.right - 44)
+            let y = max(16, anchorView.safeAreaInsets.top + 44)
+            popover.sourceRect = CGRect(x: x, y: y, width: 1, height: 1)
+            popover.permittedArrowDirections = [.up, .right]
+            let sheet = popover.adaptiveSheetPresentationController
+            sheet.detents = [.medium(), .large()]
+            sheet.prefersGrabberVisible = true
+        } else {
+            vc.modalPresentationStyle = .pageSheet
+            if let sheet = vc.sheetPresentationController {
+                sheet.detents = [.medium(), .large()]
+                sheet.prefersGrabberVisible = true
+            }
+        }
+        action.popupWebView?.isInspectable = true
+        presentedPopupController = vc
+        presentedPopupAction = action
+        top.present(vc, animated: true) { completionHandler(nil) }
+    }
+
     private func dismissPresentedPopupIfNeeded() {
         presentedPopupAction?.closePopup()
         if let vc = presentedPopupController, vc.presentingViewController != nil {
