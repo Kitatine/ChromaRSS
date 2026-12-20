@@ -331,6 +331,11 @@ final class ProfileManager {
         let removed = profiles[index]
         let targetID = removed.id
         onWillSwitchOrDeleteProfile?()
+        WorkspaceBackupService.shared.createAutoBackupIfNeeded(
+            profileManager: self,
+            in: sharedContainer.mainContext,
+            reason: .preDelete
+        )
         if activeProfileID == targetID {
             select(fallback)
         }
@@ -599,6 +604,42 @@ final class ProfileManager {
             return byName
         }
         return activeProfile
+    }
+
+    @discardableResult
+    func mergeRestoredProfiles(_ records: [BackupProfileRecord]) -> Int {
+        var addedCount = 0
+        var changed = false
+        for record in records {
+            if let index = profiles.firstIndex(where: { $0.id == record.id }) {
+                if profiles[index].pinnedFeedURLs == nil, let pinned = record.pinnedFeedURLs, !pinned.isEmpty {
+                    profiles[index].pinnedFeedURLs = pinned
+                    changed = true
+                }
+                if profiles[index].folderOrder == nil, let order = record.folderOrder, !order.isEmpty {
+                    profiles[index].folderOrder = order
+                    changed = true
+                }
+            } else {
+                profiles.append(
+                    FeedProfile(
+                        id: record.id,
+                        name: record.name,
+                        icon: record.icon,
+                        colorName: record.colorName,
+                        avatarFilename: nil,
+                        pinnedFeedURLs: record.pinnedFeedURLs,
+                        folderOrder: record.folderOrder
+                    )
+                )
+                addedCount += 1
+                changed = true
+            }
+        }
+        if changed {
+            saveProfilesMetadata()
+        }
+        return addedCount
     }
 
     func container(for profile: FeedProfile) -> ModelContainer {

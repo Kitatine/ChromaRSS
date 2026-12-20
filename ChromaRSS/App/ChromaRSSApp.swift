@@ -3,6 +3,7 @@ import SwiftData
 
 @main
 struct ChromaRSSApp: App {
+    @Environment(\.scenePhase) private var scenePhase
     @State private var settings: AppSettings
     @State private var extensionManager: ExtensionManager
     @State private var syncService = FeedSyncService()
@@ -18,6 +19,8 @@ struct ChromaRSSApp: App {
             outputDir = nil
         }
         screenshotOutputDir = outputDir
+
+        StorageMaintenanceService.configureGlobalURLCache()
 
         let s = AppSettings()
         _settings = State(initialValue: s)
@@ -115,6 +118,20 @@ struct ChromaRSSApp: App {
                 )
                 await extensionManager.bootstrap()
                 await extensionManager.runSimulatorHooksIfNeeded()
+                await StorageMaintenanceService.shared.runStartupMaintenanceIfNeeded(
+                    profileManager: profileManager,
+                    in: profileManager.sharedContainer.mainContext
+                )
+            }
+            .onChange(of: scenePhase) { _, newPhase in
+                if newPhase == .background {
+                    ReadingActivityStore.shared.flushNow()
+                    WorkspaceBackupService.shared.createAutoBackupIfNeeded(
+                        profileManager: profileManager,
+                        in: profileManager.sharedContainer.mainContext,
+                        reason: .scheduled
+                    )
+                }
             }
             .onChange(of: settings.mcpBridgeEnabled) { _, _ in
                 LocalMCPServer.shared.syncLifecycle()

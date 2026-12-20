@@ -22,6 +22,12 @@ struct SettingsView: View {
     @State private var importing = false
     @State private var exporting = false
     @State private var exportDoc = OPMLDocument(text: "")
+    @State private var importingBackup = false
+    @State private var exportingBackup = false
+    @State private var backupExportDoc = ChromaBackupDocument()
+    @State private var confirmRestoreAutoBackup = false
+    @State private var pickingCloudFolder = false
+    @State private var confirmRestoreCloudBackup = false
     @State private var message: String?
 
     var body: some View {
@@ -186,15 +192,8 @@ struct SettingsView: View {
                 .id("rsshubSection")
                 mcpIntegrationSection(settings: settings)
                 .id("mcpSection")
-                Section {
-                    Button("Clear Website Cache") {
-                        Task {
-                            let types: Set<String> = [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache]
-                            await WKWebsiteDataStore.default().removeData(ofTypes: types, modifiedSince: .distantPast)
-                            message = "Website cache cleared. Extension settings were kept."
-                        }
-                    }
-                }
+                backupAndStorageSection()
+                .id("backupStorageSection")
                 }
                 .formStyle(.grouped)
                 .scrollContentBackground(.hidden)
@@ -209,16 +208,72 @@ struct SettingsView: View {
                             try? await Task.sleep(for: .milliseconds(250))
                             proxy.scrollTo("mcpSection", anchor: .center)
                         }
+                    } else if CommandLine.arguments.contains("--sim-scroll-storage") {
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(250))
+                            proxy.scrollTo("backupStorageSection", anchor: .center)
+                        }
                     }
                 }
             }
             .chromaCanvasBackground()
             .navigationTitle("Settings")
+            .task {
+                WorkspaceBackupService.shared.refreshMetadata()
+                await WorkspaceBackupService.shared.refreshCloudMetadata()
+                _ = await StorageMaintenanceService.shared.measureStorageUsage()
+            }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.xml, .plainText, .data]) { result in
                 Task { await importOPML(result) }
             }
             .fileExporter(isPresented: $exporting, document: exportDoc, contentType: .xml,
                           defaultFilename: "ChromaRSS-Subscriptions.opml") { _ in }
+            .background {
+                Color.clear
+                    .fileImporter(isPresented: $importingBackup, allowedContentTypes: [.json]) { result in
+                        Task { await importBackupJSON(result) }
+                    }
+                    .fileExporter(
+                        isPresented: $exportingBackup,
+                        document: backupExportDoc,
+                        contentType: .json,
+                        defaultFilename: backupExportFilename()
+                    ) { result in
+                        if case .failure(let error) = result {
+                            message = error.localizedDescription
+                        }
+                    }
+            }
+            .background {
+                Color.clear
+                    .fileImporter(isPresented: $pickingCloudFolder, allowedContentTypes: [.folder]) { result in
+                        Task { await selectCloudBackupFolder(result) }
+                    }
+            }
+            .confirmationDialog(
+                "Restore Latest Auto-Backup?",
+                isPresented: $confirmRestoreAutoBackup,
+                titleVisibility: .visible
+            ) {
+                Button("Merge & Restore") {
+                    restoreLatestAutoBackup()
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Missing profiles, feeds, and bookmarks will be restored without deleting or duplicating current data.")
+            }
+            .confirmationDialog(
+                "Restore Latest Cloud Backup?",
+                isPresented: $confirmRestoreCloudBackup,
+                titleVisibility: .visible
+            ) {
+                Button("Merge & Restore") {
+                    Task { await restoreLatestCloudBackup() }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Missing profiles, feeds, and bookmarks from your connected cloud folder will be restored without deleting or duplicating current data.")
+            }
             .alert("ChromaRSS", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: { Text(message ?? "") }
@@ -438,6 +493,260 @@ struct SettingsView: View {
             Text("AI & MCP Integration")
         } footer: {
             Text("Exposes your profiles, RSS/RSSHub feeds, unread articles, full reader text, bookmarks, and write actions to Claude, Gemini, Antigravity, and ChatGPT over loopback HTTP + OpenAPI 3.1.")
+        }
+    }
+
+    @ViewBuilder
+    private func backupAndStorageSection() -> some View {
+        let backupService = WorkspaceBackupService.shared
+        let storageService = StorageMaintenanceService.shared
+
+        Section {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Automatic Metadata Backup")
+                        .font(.subheadline.weight(.medium))
+                    if let lastDate = backupService.lastAutoBackupDate {
+                        Text("\(lastDate.formatted(date: .abbreviated, time: .shortened)) · \(backupService.autoBackupCount) snapshot(s) · \(formatBytes(backupService.autoBackupTotalBytes))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("Not backed up yet")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                Image(systemName: backupService.autoBackupCount > 0 ? "checkmark.shield.fill" : "clock")
+                    .foregroundStyle(backupService.autoBackupCount > 0 ? Color.green : Color.secondary)
+            }
+
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Cloud Auto-Backup (iCloud Drive)")
+                        .font(.subheadline.weight(.medium))
+                    if backupService.isCloudSyncConfigured {
+                        if let cloudDate = backupService.cloudLastBackupDate, backupService.cloudBackupCount > 0 {
+                            Text("Folder: \(backupService.cloudFolderDisplayLabel) · \(cloudDate.formatted(date: .abbreviated, time: .shortened)) · \(backupService.cloudBackupCount) snapshot(s) · \(formatBytes(backupService.cloudBackupTotalBytes))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text("Folder: \(backupService.cloudFolderDisplayLabel) · Waiting for first backup")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Text("Off (Local Only) — Pick an iCloud Drive folder to auto-sync across reinstalls & devices.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let cloudErr = backupService.lastCloudSyncError {
+                        Text(cloudErr)
+                            .font(.caption2)
+                            .foregroundStyle(.red)
+                    }
+                }
+                Spacer()
+                Image(systemName: backupService.isCloudSyncConfigured ? "icloud.fill" : "icloud.slash")
+                    .foregroundStyle(
+                        backupService.isCloudSyncConfigured
+                            ? (backupService.cloudBackupCount > 0 ? Color.green : theme.canvasColor == .black ? Color.cyan : Color.blue)
+                            : Color.secondary
+                    )
+            }
+
+            Button {
+                pickingCloudFolder = true
+            } label: {
+                Label(
+                    backupService.cloudFolderName != nil
+                        ? "Change Cloud Folder…"
+                        : "Choose iCloud Drive Folder…",
+                    systemImage: "folder.badge.plus"
+                )
+            }
+
+            if backupService.isCloudSyncConfigured {
+                Button {
+                    confirmRestoreCloudBackup = true
+                } label: {
+                    Label("Restore Latest Cloud Backup", systemImage: "icloud.and.arrow.down")
+                }
+                .disabled(backupService.cloudBackupCount == 0)
+            }
+
+            if backupService.cloudFolderName != nil {
+                Button(role: .destructive) {
+                    backupService.clearCloudSyncFolder()
+                    message = "Disconnected cloud backup folder. Existing backup files in iCloud Drive were kept."
+                } label: {
+                    Label("Disconnect Cloud Folder", systemImage: "icloud.slash")
+                }
+            }
+
+            Button {
+                let saved = backupService.createAutoBackupIfNeeded(
+                    profileManager: profileManager,
+                    in: modelContext,
+                    reason: .manual
+                )
+                Task {
+                    _ = await storageService.measureStorageUsage()
+                }
+                message = saved
+                    ? "Saved a new local backup snapshot."
+                    : "Unable to create backup snapshot in preview/in-memory mode."
+            } label: {
+                Label("Back Up Now", systemImage: "arrow.clockwise.circle")
+            }
+
+            Button {
+                do {
+                    let data = try backupService.exportJSONData(
+                        profileManager: profileManager,
+                        in: modelContext
+                    )
+                    backupExportDoc = ChromaBackupDocument(data: data)
+                    exportingBackup = true
+                } catch {
+                    message = error.localizedDescription
+                }
+            } label: {
+                Label("Export Full Backup (JSON)…", systemImage: "square.and.arrow.up")
+            }
+
+            Button {
+                importingBackup = true
+            } label: {
+                Label("Restore from Backup (JSON)…", systemImage: "square.and.arrow.down")
+            }
+
+            Button {
+                confirmRestoreAutoBackup = true
+            } label: {
+                Label("Restore Latest Auto-Backup", systemImage: "clock.arrow.circlepath")
+            }
+            .disabled(backupService.autoBackupCount == 0)
+
+            if let breakdown = storageService.breakdown {
+                storageMetricRow("Database", bytes: breakdown.databaseBytes)
+                storageMetricRow("Auto-Backups", bytes: breakdown.autoBackupsBytes)
+                storageMetricRow("Web & Image Caches", bytes: breakdown.cachesBytes)
+                storageMetricRow("Total Managed Storage", bytes: breakdown.totalBytes, emphasized: true)
+            } else {
+                HStack {
+                    Text("Calculating storage usage…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    ProgressView()
+                        .controlSize(.small)
+                }
+            }
+
+            Button {
+                Task {
+                    let freed = await storageService.cleanCachesNow(
+                        profileManager: profileManager,
+                        in: modelContext
+                    )
+                    message = freed > 0
+                        ? "Cleaned caches and reclaimed \(formatBytes(freed)). Logins, extensions, feeds, bookmarks, and backups were kept."
+                        : "Caches are already clean. Logins, extensions, feeds, bookmarks, and backups were kept."
+                }
+            } label: {
+                HStack {
+                    Label("Clean Caches Now", systemImage: "trash")
+                    if storageService.isCleaning {
+                        Spacer()
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                }
+            }
+            .disabled(storageService.isCleaning)
+        } header: {
+            Text("Backup & Storage")
+        } footer: {
+            Text("Both local storage and the optional iCloud Drive folder keep up to 5 rolling metadata snapshots (≤ 5 MB) of profiles, feeds, and bookmarks (with tags, notes, and snippets). Only ChromaRSS-created snapshots are managed; unrelated files in your folder are never touched. WebKit and image caches auto-trim over 150 MB or every 7 days.")
+        }
+    }
+
+    private func storageMetricRow(_ label: String, bytes: Int64, emphasized: Bool = false) -> some View {
+        HStack {
+            Text(label)
+                .font(emphasized ? .subheadline.weight(.semibold) : .subheadline)
+                .foregroundStyle(emphasized ? Color.primary : Color.secondary)
+            Spacer()
+            Text(formatBytes(bytes))
+                .font(emphasized ? .subheadline.monospacedDigit().weight(.semibold) : .caption.monospacedDigit())
+                .foregroundStyle(emphasized ? Color.primary : Color.secondary)
+        }
+    }
+
+    private func formatBytes(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: max(0, bytes), countStyle: .file)
+    }
+
+    private func backupExportFilename() -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return "ChromaRSS-Backup-\(formatter.string(from: Date())).json"
+    }
+
+    private func restoreLatestAutoBackup() {
+        do {
+            let summary = try WorkspaceBackupService.shared.restoreLatestAutoBackup(
+                into: profileManager,
+                in: modelContext
+            )
+            message = "Restored \(summary.profilesRestored) profile(s), \(summary.feedsRestored) feed(s), and \(summary.bookmarksRestored) bookmark(s)."
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    private func selectCloudBackupFolder(_ result: Result<URL, Error>) async {
+        do {
+            let url = try result.get()
+            try await WorkspaceBackupService.shared.setCloudSyncFolder(
+                url,
+                profileManager: profileManager,
+                in: modelContext
+            )
+            message = "Connected \"\(WorkspaceBackupService.shared.cloudFolderDisplayLabel)\" for automatic cloud backup (max 5 snapshots, ≤ 5 MB)."
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    private func restoreLatestCloudBackup() async {
+        do {
+            let summary = try await WorkspaceBackupService.shared.restoreLatestCloudBackup(
+                into: profileManager,
+                in: modelContext
+            )
+            message = "Restored \(summary.profilesRestored) profile(s), \(summary.feedsRestored) feed(s), and \(summary.bookmarksRestored) bookmark(s) from cloud backup."
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    private func importBackupJSON(_ result: Result<URL, Error>) async {
+        do {
+            let url = try result.get()
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            let data = try Data(contentsOf: url)
+            let summary = try WorkspaceBackupService.shared.restore(
+                from: data,
+                into: profileManager,
+                in: modelContext
+            )
+            message = "Restored \(summary.profilesRestored) profile(s), \(summary.feedsRestored) feed(s), and \(summary.bookmarksRestored) bookmark(s)."
+        } catch {
+            message = error.localizedDescription
         }
     }
 
