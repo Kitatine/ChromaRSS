@@ -9,22 +9,80 @@
   border: none;
   background: rgba(30, 30, 30, 0.82);
   color: #fff;
-  font: 600 15px -apple-system, sans-serif;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+  font: 600 15px -apple-system, BlinkMacSystemFont, sans-serif;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.28);
+  cursor: pointer;
+  transition: background-color 0.2s ease, transform 0.15s ease, opacity 0.2s ease;
 }
-.chroma-pill.chroma-on { background: #0a84ff; }
-.chroma-bilingual-on p,
-.chroma-bilingual-on li,
-.chroma-bilingual-on blockquote {
-  border-left: 3px solid rgba(10, 132, 255, 0.45);
-  padding-left: 8px;
+.chroma-pill.chroma-on {
+  background: #3b6cf5;
 }
-.chroma-callout {
-  margin: 4px 0 12px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: rgba(10, 132, 255, 0.12);
-  font: 14px -apple-system, sans-serif;
+.chroma-pill.chroma-loading {
+  animation: chroma-pulse 1.15s ease-in-out infinite;
+}
+@keyframes chroma-pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(0.94); opacity: 0.78; }
+}
+
+.chroma-bilingual-translation {
+  display: block;
+  margin: 6px 0 14px;
+  padding: 2px 0 2px 10px;
+  border-left: 2.5px solid rgba(59, 108, 245, 0.55);
   color: inherit;
+  opacity: 0.88;
+  font-size: 0.94em;
+  line-height: 1.65;
+  font-weight: 400;
+  letter-spacing: 0.01em;
 }
-.chroma-callout a { color: #0a84ff; }
+.chroma-bilingual-translation.chroma-bilingual-title {
+  margin: 8px 0 12px;
+  padding-left: 11px;
+  font-size: 0.72em;
+  line-height: 1.45;
+  font-weight: 600;
+  opacity: 0.84;
+}
+.chroma-bilingual-translation.chroma-bilingual-heading {
+  margin: 4px 0 10px;
+  font-size: 0.9em;
+  font-weight: 600;
+  opacity: 0.86;
+}
+.chroma-bilingual-loading {
+  opacity: 0.5;
+  font-style: italic;
+  animation: chroma-fade 1.2s ease-in-out infinite;
+}
+@keyframes chroma-fade {
+  0%, 100% { opacity: 0.38; }
+  50% { opacity: 0.68; }
+}
+
+html.chroma-bilingual-only .chroma-bilingual-has-translation {
+  display: none !important;
+}
+
+.chroma-bilingual-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 28px;
+  transform: translateX(-50%) translateY(12px);
+  z-index: 2147483647;
+  max-width: 86vw;
+  padding: 9px 14px;
+  border-radius: 999px;
+  background: rgba(24, 24, 28, 0.9);
+  color: #fff;
+  font: 500 13px -apple-system, BlinkMacSystemFont, sans-serif;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+.chroma-bilingual-toast.chroma-show {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
