@@ -14,6 +14,17 @@ final class BookmarkMergeTests: XCTestCase {
         XCTAssertEqual(BookmarkMergeLogic.canonicalURLKey(for: "   "), "")
     }
 
+    func testCanonicalURLKeyStripsTrackingParametersAndPreservesMeaningfulQuery() {
+        let tracked = "https://example.com/post?utm_source=hn&utm_medium=rss&fbclid=abc&gclid=def&si=xyz&mc_cid=123&id=42#comments"
+        XCTAssertEqual(BookmarkMergeLogic.canonicalURLKey(for: tracked), "https://example.com/post?id=42")
+
+        let onlyTracking = "https://example.com/news/?utm_campaign=launch&twclid=999&_ga=1.2.3&ref_src=tw"
+        XCTAssertEqual(BookmarkMergeLogic.canonicalURLKey(for: onlyTracking), "https://example.com/news")
+
+        let youtube = "https://www.youtube.com/watch?v=dQw4w9WgXcQ&si=share123&list=PL123"
+        XCTAssertEqual(BookmarkMergeLogic.canonicalURLKey(for: youtube), "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PL123")
+    }
+
     func testMergeTagsUntaggedAndTaggedDeduplicatesCaseInsensitively() {
         XCTAssertEqual(BookmarkMergeLogic.mergeTags([], ["AI", "Swift"]), ["AI", "Swift"])
         XCTAssertEqual(BookmarkMergeLogic.mergeTags(["AI", "Swift"], []), ["AI", "Swift"])

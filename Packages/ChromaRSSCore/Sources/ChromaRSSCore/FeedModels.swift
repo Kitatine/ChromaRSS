@@ -13,9 +13,11 @@ public struct ParsedArticle: Sendable, Equatable {
     public var contentHTML: String?
     public var imageURL: String?
     public var publishedAt: Date?
+    public var commentsURL: String?
 
     public init(guid: String, title: String, link: String, author: String? = nil, summary: String? = nil,
-                contentHTML: String? = nil, imageURL: String? = nil, publishedAt: Date? = nil) {
+                contentHTML: String? = nil, imageURL: String? = nil, publishedAt: Date? = nil,
+                commentsURL: String? = nil) {
         self.guid = guid
         self.title = title
         self.link = link
@@ -24,6 +26,7 @@ public struct ParsedArticle: Sendable, Equatable {
         self.contentHTML = contentHTML
         self.imageURL = imageURL
         self.publishedAt = publishedAt
+        self.commentsURL = commentsURL
     }
 }
 

@@ -88,6 +88,14 @@ struct NativeArticleReaderView: View {
         article?.resolvedURL ?? bookmark?.resolvedURL
     }
 
+    private var itemCommentsURL: URL? {
+        guard let commentsURL = article?.resolvedCommentsURL,
+              commentsURL != itemResolvedURL else {
+            return nil
+        }
+        return commentsURL
+    }
+
     private var isPopupTabActive: Bool {
         guard let activeTab = session?.activeTab,
               let originalTabID else { return false }
@@ -198,6 +206,9 @@ struct NativeArticleReaderView: View {
                     if itemResolvedURL != nil {
                         modeToggleButton(tab: activeTab)
                     }
+                    if let commentsURL = itemCommentsURL {
+                        discussionButton(url: commentsURL, tab: activeTab)
+                    }
                     quickBookmarkButton(tab: activeTab)
                     moreOptionsMenu(tab: activeTab)
                 }
@@ -209,6 +220,10 @@ struct NativeArticleReaderView: View {
 
                     if itemResolvedURL != nil {
                         modeToggleButton(tab: activeTab)
+                    }
+
+                    if let commentsURL = itemCommentsURL {
+                        discussionButton(url: commentsURL, tab: activeTab)
                     }
 
                     quickBookmarkButton(tab: activeTab)
@@ -884,6 +899,23 @@ struct NativeArticleReaderView: View {
         .accessibilityLabel(mode == .nativeReader ? "View Original Webpage" : "Back to Native Reader")
     }
 
+    private func discussionButton(url: URL, tab: BrowserTabAdapter?) -> some View {
+        Button {
+            openDiscussion(url: url, tab: tab)
+        } label: {
+            Label("Open Discussion", systemImage: "bubble.left.and.bubble.right")
+                .labelStyle(.iconOnly)
+                .font(.subheadline.weight(.semibold))
+        }
+        .accessibilityLabel("Open Community Discussion")
+    }
+
+    private func openDiscussion(url: URL, tab: BrowserTabAdapter?) {
+        activeExternalReaderURL = nil
+        mode = .webPage
+        tab?.load(url)
+    }
+
     private var isQuickBookmarked: Bool {
         bookmark != nil || quickBookmarkedItem != nil || (article?.isStarred ?? false)
     }
@@ -1000,6 +1032,14 @@ struct NativeArticleReaderView: View {
             Picker("Headline Font", selection: $settings.headlineDesign) {
                 ForEach(HeadlineDesign.allCases) { design in
                     Text(design.title).tag(design)
+                }
+            }
+
+            if let commentsURL = itemCommentsURL {
+                Button {
+                    openDiscussion(url: commentsURL, tab: tab)
+                } label: {
+                    Label("Open Discussion", systemImage: "bubble.left.and.bubble.right")
                 }
             }
 

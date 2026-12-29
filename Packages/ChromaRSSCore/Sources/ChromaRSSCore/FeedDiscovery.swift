@@ -59,6 +59,157 @@ public enum FeedDiscovery {
         return u
     }
 
+    /// Maps well-known platform web URLs directly to their official native RSS/Atom feeds
+    /// so users avoid scraping delays or unreliable third-party mirrors.
+    public static func nativeFeedCandidates(for url: URL) -> [DiscoveredFeed] {
+        guard let rawHost = url.host?.lowercased(), !rawHost.isEmpty else { return [] }
+        let host = stripCommonSubdomain(rawHost)
+        let pathLower = url.path.lowercased()
+        let parts = url.path.split(separator: "/").map(String.init)
+        var candidates: [DiscoveredFeed] = []
+
+        func append(_ title: String, _ urlString: String) {
+            guard let candidateURL = URL(string: urlString),
+                  !candidates.contains(where: { $0.url == candidateURL }) else { return }
+            candidates.append(DiscoveredFeed(title: title, url: candidateURL))
+        }
+
+        // GitHub repos -> releases.atom / commits.atom / tags.atom
+        if host == "github.com" {
+            let reserved: Set<String> = [
+                "explore", "trending", "topics", "settings", "notifications", "orgs",
+                "search", "login", "signup", "marketplace", "sponsors", "features",
+                "pricing", "enterprise", "about", "collections", "events"
+            ]
+            if parts.count >= 2,
+               !reserved.contains(parts[0].lowercased()),
+               !pathLower.hasSuffix(".atom"),
+               !pathLower.hasSuffix(".xml"),
+               !pathLower.hasSuffix(".rss") {
+                let owner = parts[0]
+                let repo = parts[1]
+                let base = "https://github.com/\(owner)/\(repo)"
+                if parts.count >= 3 && parts[2].lowercased() == "commits" {
+                    append("\(repo) Commits", "\(base)/commits.atom")
+                    append("\(repo) Releases", "\(base)/releases.atom")
+                } else if parts.count == 2 || (parts.count >= 3 && ["releases", "tags"].contains(parts[2].lowercased())) {
+                    append("\(repo) Releases", "\(base)/releases.atom")
+                    append("\(repo) Commits", "\(base)/commits.atom")
+                    append("\(repo) Tags", "\(base)/tags.atom")
+                }
+            }
+            return candidates
+        }
+
+        // Reddit subreddits & users -> .rss
+        if host == "reddit.com" {
+            guard !pathLower.hasSuffix(".rss"), !pathLower.hasSuffix(".json") else { return [] }
+            let sortSegments: Set<String> = ["hot", "new", "top", "rising", "best"]
+            if parts.count >= 2, parts[0].lowercased() == "r" {
+                let sub = parts[1]
+                if parts.count == 2 || (parts.count == 3 && sortSegments.contains(parts[2].lowercased())) {
+                    append("r/\(sub)", "https://www.reddit.com/r/\(sub)/.rss")
+                }
+            } else if parts.count >= 2, ["user", "u"].contains(parts[0].lowercased()) {
+                let user = parts[1]
+                append("u/\(user)", "https://www.reddit.com/user/\(user)/.rss")
+            }
+            return candidates
+        }
+
+        // YouTube channels & playlists -> official videos.xml Atom feed
+        if host == "youtube.com" {
+            if parts.count >= 2, parts[0].lowercased() == "channel" {
+                let channelID = parts[1]
+                append("YouTube Channel", "https://www.youtube.com/feeds/videos.xml?channel_id=\(channelID)")
+            } else if parts.first?.lowercased() == "playlist",
+                      let listID = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                          .queryItems?.first(where: { $0.name.lowercased() == "list" })?.value,
+                      !listID.isEmpty {
+                append("YouTube Playlist", "https://www.youtube.com/feeds/videos.xml?playlist_id=\(listID)")
+            }
+            return candidates
+        }
+
+        // Substack newsletters -> https://<pub>.substack.com/feed
+        if host.hasSuffix(".substack.com"), host != "substack.com" {
+            if pathLower != "/feed", !pathLower.hasSuffix(".xml"), !pathLower.hasSuffix(".rss") {
+                append("Substack Feed", "https://\(rawHost)/feed")
+            }
+            return candidates
+        }
+
+        // Medium users & publications -> https://medium.com/feed/<handle-or-pub>
+        if host == "medium.com" {
+            let reserved: Set<String> = [
+                "feed", "tag", "search", "me", "plans", "about", "p", "m", "membership", "jobs"
+            ]
+            if let first = parts.first {
+                if first.hasPrefix("@") {
+                    append("Medium \(first)", "https://medium.com/feed/\(first)")
+                } else if !reserved.contains(first.lowercased()) {
+                    append("Medium \(first)", "https://medium.com/feed/\(first)")
+                }
+            }
+            return candidates
+        }
+
+        // Lobsters -> /rss or /t/<tag>.rss
+        if host == "lobste.rs" {
+            guard !pathLower.hasSuffix(".rss") else { return [] }
+            if parts.count >= 2, parts[0].lowercased() == "t" {
+                let tag = parts[1]
+                append("Lobsters #\(tag)", "https://lobste.rs/t/\(tag).rss")
+            } else if parts.isEmpty || ["newest", "active", "recent"].contains(parts[0].lowercased()) {
+                append("Lobsters", "https://lobste.rs/rss")
+            }
+            return candidates
+        }
+
+        // Hacker News -> hnrss.org frontpage / official rss
+        if host == "news.ycombinator.com" {
+            guard !pathLower.hasSuffix("rss") else { return [] }
+            if parts.isEmpty || ["news", "newest", "front", "best", "show", "ask"].contains(parts[0].lowercased()) {
+                append("Hacker News Frontpage", "https://hnrss.org/frontpage")
+                append("Hacker News", "https://news.ycombinator.com/rss")
+            }
+            return candidates
+        }
+
+        return candidates
+    }
+
+    /// Extracts embedded official YouTube channel Atom feeds from `@handle` HTML pages.
+    public static func extractEmbeddedChannelFeeds(fromHTML html: String, baseURL: URL) -> [DiscoveredFeed] {
+        guard let host = baseURL.host?.lowercased(), host.contains("youtube.com") else { return [] }
+        let patterns = [
+            "\"externalId\"\\s*:\\s*\"(UC[A-Za-z0-9_-]{20,})\"",
+            "\"channelId\"\\s*:\\s*\"(UC[A-Za-z0-9_-]{20,})\""
+        ]
+        let ns = html as NSString
+        let range = NSRange(location: 0, length: ns.length)
+        var found: [DiscoveredFeed] = []
+        for pattern in patterns {
+            guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
+            if let match = regex.firstMatch(in: html, range: range), match.numberOfRanges >= 2 {
+                let channelID = ns.substring(with: match.range(at: 1))
+                if let feedURL = URL(string: "https://www.youtube.com/feeds/videos.xml?channel_id=\(channelID)"),
+                   !found.contains(where: { $0.url == feedURL }) {
+                    found.append(DiscoveredFeed(title: "YouTube Channel", url: feedURL))
+                }
+                break
+            }
+        }
+        return found
+    }
+
+    private static func stripCommonSubdomain(_ host: String) -> String {
+        for prefix in ["www.", "m.", "old."] where host.hasPrefix(prefix) {
+            return String(host.dropFirst(prefix.count))
+        }
+        return host
+    }
+
     public static func extractFeedLinks(fromHTML html: String, baseURL: URL) -> [DiscoveredFeed] {
         guard let tagRegex = try? NSRegularExpression(pattern: "<link\\b[^>]*>", options: [.caseInsensitive]),
               let attrRegex = try? NSRegularExpression(pattern: "([A-Za-z_:][-A-Za-z0-9_:.]*)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'=<>`]+))") else { return [] }
@@ -258,6 +409,16 @@ public enum FeedDiscovery {
         }
 
         guard let url = normalizedURL(from: userInput) else { throw FeedDiscoveryError.invalidURL }
+
+        // Try direct official native RSS/Atom conversions before scraping HTML pages.
+        let directNative = nativeFeedCandidates(for: url)
+        for candidate in directNative {
+            if let (d, r) = try? await fetch(url: candidate.url, session: session),
+               let feed = try? FeedParser.parse(data: d, baseURL: r.url ?? candidate.url) {
+                return (r.url ?? candidate.url, feed)
+            }
+        }
+
         let data: Data
         let response: URLResponse
         do {
@@ -285,27 +446,13 @@ public enum FeedDiscovery {
             for link in extractFeedLinks(fromHTML: html, baseURL: finalURL) {
                 appendCandidate(link.url)
             }
-        }
-
-        let host = finalURL.host?.lowercased() ?? ""
-        if host.contains("reddit.com"), !finalURL.path.hasSuffix(".rss"),
-           var comps = URLComponents(url: finalURL, resolvingAgainstBaseURL: true) {
-            let trimmed = comps.path.hasSuffix("/") ? String(comps.path.dropLast()) : comps.path
-            comps.path = trimmed + "/.rss"
-            appendCandidate(comps.url)
-        }
-
-        if host == "github.com" {
-            let parts = finalURL.path.split(separator: "/")
-            if parts.count == 2, var comps = URLComponents(url: finalURL, resolvingAgainstBaseURL: true) {
-                let repoBase = "/\(parts[0])/\(parts[1])"
-                comps.query = nil
-                comps.fragment = nil
-                for suffix in ["/releases.atom", "/commits.atom"] {
-                    comps.path = repoBase + suffix
-                    appendCandidate(comps.url)
-                }
+            for embedded in extractEmbeddedChannelFeeds(fromHTML: html, baseURL: finalURL) {
+                appendCandidate(embedded.url)
             }
+        }
+
+        for native in nativeFeedCandidates(for: finalURL) {
+            appendCandidate(native.url)
         }
 
         if var originComps = URLComponents(url: finalURL, resolvingAgainstBaseURL: true) {

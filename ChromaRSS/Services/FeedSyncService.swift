@@ -387,11 +387,16 @@ final class FeedSyncService {
         feed.feedDescription = parsed.description ?? feed.feedDescription
         feed.iconURL = parsed.iconURL ?? feed.iconURL
         feed.lastUpdated = Date()
-        let existing = Set(feed.articles.map(\.uniqueKey))
+        let existingByKey = Dictionary(feed.articles.map { ($0.uniqueKey, $0) }, uniquingKeysWith: { first, _ in first })
         let pid = feed.profileID
         for a in parsed.articles.prefix(150) {
             let key = Article.makeUniqueKey(profileID: pid, feedURL: feed.feedURL, guid: a.guid)
-            if existing.contains(key) { continue }
+            if let existing = existingByKey[key] {
+                if existing.commentsURL == nil, let incomingComments = a.commentsURL, !incomingComments.isEmpty {
+                    existing.commentsURL = incomingComments
+                }
+                continue
+            }
             let article = Article(
                 feedURL: feed.feedURL,
                 guid: a.guid,
@@ -402,6 +407,7 @@ final class FeedSyncService {
                 contentHTML: a.contentHTML,
                 imageURL: a.imageURL,
                 publishedAt: a.publishedAt,
+                commentsURL: a.commentsURL,
                 profileID: pid
             )
             article.feed = feed
