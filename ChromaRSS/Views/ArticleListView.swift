@@ -156,6 +156,81 @@ struct ArticleListView: View {
         }
     }
 
+    private var enablesCrossSourceDedup: Bool {
+        switch scope {
+        case .all, .unread, .today:
+            return selectedFeedURLInGroup == nil
+        case .folder:
+            return selectedFeedURLInGroup == nil
+        case .feed, .starred:
+            return false
+        }
+    }
+
+    private struct DeduplicatedStreamResult {
+        let articles: [Article]
+        let duplicatesByPrimaryID: [String: [Article]]
+        let duplicateSourceTitlesByPrimaryID: [String: [String]]
+        let mergedCommentsByPrimaryID: [String: String]
+    }
+
+    private func computeDeduplicatedStream(
+        from visible: [Article],
+        feedsByURL: [String: FeedDisplayMeta]
+    ) -> DeduplicatedStreamResult {
+        guard enablesCrossSourceDedup, visible.count > 1 else {
+            return DeduplicatedStreamResult(
+                articles: visible,
+                duplicatesByPrimaryID: [:],
+                duplicateSourceTitlesByPrimaryID: [:],
+                mergedCommentsByPrimaryID: [:]
+            )
+        }
+
+        let byID = Dictionary(visible.map { ($0.uniqueKey, $0) }, uniquingKeysWith: { first, _ in first })
+        let candidates = visible.map { article in
+            CrossSourceArticleCandidate(
+                id: article.uniqueKey,
+                canonicalURL: CanonicalURLCache.shared.key(for: article.link),
+                feedURL: article.feedURL,
+                feedTitle: feedsByURL[article.feedURL]?.title ?? "",
+                sortDate: article.sortDate,
+                isRead: article.isRead,
+                isStarred: article.isStarred,
+                contentLength: max(article.contentHTML?.count ?? 0, article.summary?.count ?? 0),
+                commentsURL: article.commentsURL
+            )
+        }
+
+        let entries = ArticleCrossSourceDeduplicator.deduplicate(candidates)
+        var displayed: [Article] = []
+        displayed.reserveCapacity(entries.count)
+        var duplicatesByPrimaryID: [String: [Article]] = [:]
+        var sourceTitlesByPrimaryID: [String: [String]] = [:]
+        var commentsByPrimaryID: [String: String] = [:]
+
+        for entry in entries {
+            guard let primary = byID[entry.primaryID] else { continue }
+            displayed.append(primary)
+            if !entry.duplicateIDs.isEmpty {
+                duplicatesByPrimaryID[entry.primaryID] = entry.duplicateIDs.compactMap { byID[$0] }
+            }
+            if !entry.duplicateSourceTitles.isEmpty {
+                sourceTitlesByPrimaryID[entry.primaryID] = entry.duplicateSourceTitles
+            }
+            if let comments = entry.mergedCommentsURL, !comments.isEmpty {
+                commentsByPrimaryID[entry.primaryID] = comments
+            }
+        }
+
+        return DeduplicatedStreamResult(
+            articles: displayed,
+            duplicatesByPrimaryID: duplicatesByPrimaryID,
+            duplicateSourceTitlesByPrimaryID: sourceTitlesByPrimaryID,
+            mergedCommentsByPrimaryID: commentsByPrimaryID
+        )
+    }
+
     var body: some View {
         let startOfToday = Calendar.current.startOfDay(for: Date())
         let scoped = computeScopedArticles(startOfToday: startOfToday)
@@ -172,6 +247,7 @@ struct ArticleListView: View {
             },
             uniquingKeysWith: { first, _ in first }
         )
+        let deduped = computeDeduplicatedStream(from: visible, feedsByURL: feedsByURL)
         let bookmarkedURLs = Set(
             bookmarks
                 .filter { !$0.isSnippet }
@@ -247,23 +323,47 @@ struct ArticleListView: View {
                     LazyVStack(spacing: settings.streamLayout == .compact ? ChromaSpacing.xs : ChromaSpacing.s) {
                         ContinueReadingBannerHost(
                             scopeKey: activeProgressScopeKey,
-                            visibleArticles: visible,
+                            visibleArticles: deduped.articles,
                             retention: settings.readingProgressRetention.timeInterval,
-                            onResume: { open($0) }
+                            onResume: {
+                                open(
+                                    $0,
+                                    foldedDuplicates: deduped.duplicatesByPrimaryID[$0.uniqueKey] ?? [],
+                                    mergedCommentsURL: deduped.mergedCommentsByPrimaryID[$0.uniqueKey]
+                                )
+                            }
                         )
 
-                        ForEach(visible, id: \.uniqueKey) { article in
+                        ForEach(deduped.articles, id: \.uniqueKey) { article in
+                            let foldedDuplicates = deduped.duplicatesByPrimaryID[article.uniqueKey] ?? []
+                            let mergedComments = deduped.mergedCommentsByPrimaryID[article.uniqueKey] ?? article.commentsURL
                             ArticleStreamRow(
                                 article: article,
                                 feedMeta: feedsByURL[article.feedURL],
                                 layout: settings.streamLayout,
                                 isSelected: selectedArticle?.wrappedValue?.uniqueKey == article.uniqueKey,
                                 isBookmarked: isArticleBookmarked(article, in: bookmarkedURLs),
-                                onOpen: { open(article) },
-                                onToggleRead: { toggleReadState(for: article) },
+                                duplicateSources: deduped.duplicateSourceTitlesByPrimaryID[article.uniqueKey] ?? [],
+                                hasComments: !(mergedComments?.isEmpty ?? true),
+                                onOpen: {
+                                    open(
+                                        article,
+                                        foldedDuplicates: foldedDuplicates,
+                                        mergedCommentsURL: mergedComments
+                                    )
+                                },
+                                onToggleRead: {
+                                    toggleReadState(for: article, foldedDuplicates: foldedDuplicates)
+                                },
                                 onToggleBookmark: { quickToggleBookmark(for: article) }
                             )
-                            .contextMenu { articleActions(article) }
+                            .contextMenu {
+                                articleActions(
+                                    article,
+                                    foldedDuplicates: foldedDuplicates,
+                                    mergedCommentsURL: mergedComments
+                                )
+                            }
                         }
                     }
                     .padding(.horizontal, ChromaSpacing.m)
@@ -486,9 +586,13 @@ struct ArticleListView: View {
     }
 
     @ViewBuilder
-    private func articleActions(_ article: Article) -> some View {
+    private func articleActions(
+        _ article: Article,
+        foldedDuplicates: [Article] = [],
+        mergedCommentsURL: String? = nil
+    ) -> some View {
         Button {
-            toggleReadState(for: article)
+            toggleReadState(for: article, foldedDuplicates: foldedDuplicates)
         } label: {
             Label(article.isRead ? "Mark as Unread" : "Mark as Read",
                   systemImage: article.isRead ? "circle" : "checkmark.circle")
@@ -517,6 +621,15 @@ struct ArticleListView: View {
             Label(article.isStarred ? "Remove Bookmark" : "Save for Later",
                   systemImage: article.isStarred ? "bookmark.slash" : "bookmark")
         }
+        if let rawComments = mergedCommentsURL,
+           let commentsURL = URL(string: rawComments),
+           commentsURL != article.resolvedURL {
+            Button {
+                browserTarget = BrowserTarget(url: commentsURL, title: "Discussion · \(article.title)", article: article)
+            } label: {
+                Label("Open Discussion", systemImage: "bubble.left.and.bubble.right")
+            }
+        }
         if let url = article.resolvedURL {
             Button {
                 browserTarget = BrowserTarget(url: url, title: article.title, article: article)
@@ -526,17 +639,30 @@ struct ArticleListView: View {
         }
     }
 
-    private func toggleReadState(for article: Article) {
+    private func toggleReadState(for article: Article, foldedDuplicates: [Article] = []) {
         article.isRead.toggle()
         if article.isRead {
+            for duplicate in foldedDuplicates {
+                duplicate.isRead = true
+            }
             ReadingActivityStore.shared.recordRead(itemKey: article.uniqueKey, title: article.title)
         } else {
             ReadingActivityStore.shared.removeRead(itemKey: article.uniqueKey)
         }
     }
 
-    private func open(_ article: Article) {
+    private func open(
+        _ article: Article,
+        foldedDuplicates: [Article] = [],
+        mergedCommentsURL: String? = nil
+    ) {
+        if article.commentsURL == nil, let mergedCommentsURL, !mergedCommentsURL.isEmpty {
+            article.commentsURL = mergedCommentsURL
+        }
         article.isRead = true
+        for duplicate in foldedDuplicates {
+            duplicate.isRead = true
+        }
         ReadingActivityStore.shared.recordRead(itemKey: article.uniqueKey, title: article.title)
 
         let retention = settings.readingProgressRetention.timeInterval
@@ -735,6 +861,8 @@ private struct ArticleStreamRow: View {
     let layout: StreamLayoutMode
     let isSelected: Bool
     let isBookmarked: Bool
+    var duplicateSources: [String] = []
+    var hasComments: Bool = false
     let onOpen: () -> Void
     let onToggleRead: () -> Void
     let onToggleBookmark: () -> Void
@@ -747,6 +875,8 @@ private struct ArticleStreamRow: View {
                 feedMeta: feedMeta,
                 isSelected: isSelected,
                 isBookmarked: isBookmarked,
+                duplicateSources: duplicateSources,
+                hasComments: hasComments,
                 onOpen: onOpen,
                 onToggleRead: onToggleRead,
                 onToggleStar: onToggleBookmark
@@ -757,6 +887,8 @@ private struct ArticleStreamRow: View {
                 feedMeta: feedMeta,
                 isSelected: isSelected,
                 isBookmarked: isBookmarked,
+                duplicateSources: duplicateSources,
+                hasComments: hasComments,
                 onQuickBookmark: onToggleBookmark
             )
             .contentShape(Rectangle())
@@ -768,6 +900,8 @@ private struct ArticleStreamRow: View {
                 feedMeta: feedMeta,
                 isSelected: isSelected,
                 isBookmarked: isBookmarked,
+                duplicateSources: duplicateSources,
+                hasComments: hasComments,
                 onQuickBookmark: onToggleBookmark
             )
             .contentShape(Rectangle())

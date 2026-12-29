@@ -1,6 +1,13 @@
 import Foundation
 
 public enum BookmarkMergeLogic {
+    private static let trackingQueryParameters: Set<String> = [
+        "_ga", "_gl", "dclid", "fbclid", "gbraid", "gclid", "igshid",
+        "li_fat_id", "mc_cid", "mc_eid", "msclkid", "oly_anon_id",
+        "oly_enc_id", "ref_src", "ref_url", "si", "spm", "ttclid",
+        "twclid", "vero_id", "wbraid", "yclid"
+    ]
+
     /// Produces a normalized key for deduplicating and merging bookmarks pointing at the same webpage.
     public static func canonicalURLKey(for rawURL: String) -> String {
         let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -40,8 +47,12 @@ public enum BookmarkMergeLogic {
         components.path = path
         components.fragment = nil
 
-        if let items = components.queryItems, items.isEmpty {
-            components.queryItems = nil
+        if let items = components.queryItems {
+            let filtered = items.filter { item in
+                let name = item.name.lowercased()
+                return !name.hasPrefix("utm_") && !trackingQueryParameters.contains(name)
+            }
+            components.queryItems = filtered.isEmpty ? nil : filtered
         }
 
         return components.string ?? trimmed.lowercased()

@@ -52,6 +52,8 @@ struct MagazineArticleRow: View {
     var feedMeta: FeedDisplayMeta? = nil
     var isSelected: Bool = false
     var isBookmarked: Bool = false
+    var duplicateSources: [String] = []
+    var hasComments: Bool = false
     var onQuickBookmark: (() -> Void)? = nil
 
     @Environment(\.chromaTheme) private var theme
@@ -63,6 +65,8 @@ struct MagazineArticleRow: View {
                 article: article,
                 feedMeta: feedMeta,
                 isBookmarked: isBookmarked,
+                duplicateSources: duplicateSources,
+                hasComments: hasComments,
                 onQuickBookmark: onQuickBookmark
             )
 
@@ -105,6 +109,8 @@ struct HeroCardArticleView: View {
     var feedMeta: FeedDisplayMeta? = nil
     var isSelected: Bool = false
     var isBookmarked: Bool = false
+    var duplicateSources: [String] = []
+    var hasComments: Bool = false
     var onOpen: (() -> Void)? = nil
     let onToggleRead: () -> Void
     let onToggleStar: () -> Void
@@ -125,7 +131,12 @@ struct HeroCardArticleView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     heroBanner
                     VStack(alignment: .leading, spacing: ChromaSpacing.xs) {
-                        ArticleSourceLine(article: article, feedMeta: feedMeta)
+                        ArticleSourceLine(
+                            article: article,
+                            feedMeta: feedMeta,
+                            duplicateSources: duplicateSources,
+                            hasComments: hasComments
+                        )
 
                         Text(article.title)
                             .font(.title3.bold())
@@ -211,6 +222,8 @@ struct CompactArticleRow: View {
     var feedMeta: FeedDisplayMeta? = nil
     var isSelected: Bool = false
     var isBookmarked: Bool = false
+    var duplicateSources: [String] = []
+    var hasComments: Bool = false
     var onQuickBookmark: (() -> Void)? = nil
 
     @Environment(\.chromaTheme) private var theme
@@ -248,6 +261,23 @@ struct CompactArticleRow: View {
 
             Spacer(minLength: ChromaSpacing.xs)
 
+            if !duplicateSources.isEmpty {
+                Text("+\(duplicateSources.count)")
+                    .font(.caption2.bold())
+                    .foregroundStyle(accent.color)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(accent.color.opacity(0.12), in: Capsule())
+                    .accessibilityLabel("Also on \(duplicateSources.joined(separator: ", "))")
+            }
+
+            if hasComments {
+                Image(systemName: "bubble.left.and.bubble.right")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("Has Community Discussion")
+            }
+
             if let date = article.publishedAt {
                 Text(CompactDateFormatter.relativeString(from: date))
                     .font(.caption)
@@ -278,6 +308,8 @@ private struct ArticleSourceLine: View {
     let article: Article
     var feedMeta: FeedDisplayMeta? = nil
     var isBookmarked: Bool = false
+    var duplicateSources: [String] = []
+    var hasComments: Bool = false
     var onQuickBookmark: (() -> Void)? = nil
     @Environment(\.chromaAccent) private var accent
 
@@ -317,6 +349,22 @@ private struct ArticleSourceLine: View {
                     .padding(.vertical, 2)
                     .background(.quaternary.opacity(0.6), in: Capsule())
                     .lineLimit(1)
+            }
+            if !duplicateSources.isEmpty {
+                Text("+\(duplicateSources.count)")
+                    .font(.caption2.bold())
+                    .foregroundStyle(accent.color)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(accent.color.opacity(0.12), in: Capsule())
+                    .help("Also on \(duplicateSources.joined(separator: ", "))")
+                    .accessibilityLabel("Also on \(duplicateSources.joined(separator: ", "))")
+            }
+            if hasComments {
+                Image(systemName: "bubble.left.and.bubble.right")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("Has Community Discussion")
             }
             Spacer(minLength: 0)
             if let date = article.publishedAt {

@@ -157,6 +157,21 @@ struct AddFeedSheet: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4)
                 .background(ChromaPalette.unreadIndigo.opacity(0.12), in: Capsule())
+            } else if let normalized = FeedDiscovery.normalizedURL(from: urlText),
+                      let nativeHint = FeedDiscovery.nativeFeedCandidates(for: normalized).first,
+                      nativeHint.url.absoluteString.lowercased() != normalized.absoluteString.lowercased() {
+                HStack(spacing: 6) {
+                    Image(systemName: "bolt.horizontal.circle.fill")
+                        .font(.caption2.bold())
+                        .foregroundStyle(ChromaPalette.emerald)
+                    Text("Native RSS → \(nativeHint.url.host ?? "")\(nativeHint.url.path)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(ChromaPalette.emerald)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(ChromaPalette.emerald.opacity(0.12), in: Capsule())
             }
 
             VStack(alignment: .leading, spacing: ChromaSpacing.xs) {

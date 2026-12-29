@@ -61,7 +61,18 @@ public enum FeedParser {
         let items = obj["items"] as? [[String: Any]] ?? []
         var articles: [ParsedArticle] = []
         for item in items {
-            let link = resolve((item["url"] as? String) ?? (item["external_url"] as? String) ?? "", base: baseURL)
+            let rawURL = (item["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let rawExternal = (item["external_url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            var commentsURL = (item["_comments_url"] as? String).flatMap { $0.isEmpty ? nil : resolve($0, base: baseURL) }
+            let link: String
+            if !rawExternal.isEmpty && !rawURL.isEmpty && rawExternal != rawURL && isDiscussionHost(rawURL) {
+                link = resolve(rawExternal, base: baseURL)
+                if commentsURL == nil {
+                    commentsURL = resolve(rawURL, base: baseURL)
+                }
+            } else {
+                link = resolve(rawURL.isEmpty ? rawExternal : rawURL, base: baseURL)
+            }
             let title = (item["title"] as? String) ?? ""
             let content = item["content_html"] as? String
             let text = item["content_text"] as? String
@@ -74,7 +85,7 @@ public enum FeedParser {
             articles.append(ParsedArticle(
                 guid: guid, title: title.isEmpty ? link : title, link: link, author: author, summary: summary,
                 contentHTML: content, imageURL: (item["image"] as? String).map { resolve($0, base: baseURL) } ?? firstImage(in: content),
-                publishedAt: date))
+                publishedAt: date, commentsURL: commentsURL))
         }
         let site = (obj["home_page_url"] as? String).map { resolve($0, base: baseURL) }
         let icon = ((obj["icon"] as? String) ?? (obj["favicon"] as? String)).map { resolve($0, base: baseURL) }
@@ -83,6 +94,14 @@ public enum FeedParser {
     }
 
     // MARK: Helpers
+
+    private static func isDiscussionHost(_ urlString: String) -> Bool {
+        guard let host = URL(string: urlString)?.host?.lowercased() else { return false }
+        return host == "news.ycombinator.com"
+            || host == "lobste.rs"
+            || host == "reddit.com"
+            || host.hasSuffix(".reddit.com")
+    }
 
     static func resolve(_ s: String, base: URL?) -> String {
         let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -122,6 +141,7 @@ final class FeedXMLDelegate: NSObject, XMLParserDelegate {
         var image: String?
         var published: String?
         var updated: String?
+        var commentsURL: String?
     }
 
     let baseURL: URL?
@@ -160,7 +180,11 @@ final class FeedXMLDelegate: NSObject, XMLParserDelegate {
             guard let href = attributeDict["href"] else { break }
             let rel = (attributeDict["rel"] ?? "alternate").lowercased()
             if inItem {
-                if rel == "alternate" || (cur.link == nil && rel != "self" && rel != "enclosure") {
+                if rel == "replies" {
+                    if cur.commentsURL == nil {
+                        cur.commentsURL = FeedParser.resolve(href, base: baseURL)
+                    }
+                } else if rel == "alternate" || (cur.link == nil && rel != "self" && rel != "enclosure") {
                     if rel == "alternate" || cur.link == nil { cur.link = FeedParser.resolve(href, base: baseURL) }
                 }
                 if rel == "enclosure", (attributeDict["type"] ?? "").hasPrefix("image"), cur.image == nil {
@@ -212,6 +236,7 @@ final class FeedXMLDelegate: NSObject, XMLParserDelegate {
             case "name" where parent == "author": if !t.isEmpty { cur.author = t }
             case "pubdate" where direct, "dc:date" where direct, "published" where direct: if !t.isEmpty { cur.published = t }
             case "updated" where direct: if !t.isEmpty { cur.updated = t }
+            case "comments" where direct && !t.isEmpty: cur.commentsURL = FeedParser.resolve(t, base: baseURL)
             case "item", "entry":
                 finalizeItem()
                 inItem = false
@@ -237,6 +262,7 @@ final class FeedXMLDelegate: NSObject, XMLParserDelegate {
         let image = cur.image ?? FeedParser.firstImage(in: cur.content) ?? FeedParser.firstImage(in: cur.summary)
         articles.append(ParsedArticle(
             guid: guid, title: cur.title.isEmpty ? (link.isEmpty ? "Untitled" : link) : cur.title, link: link,
-            author: cur.author, summary: cur.summary, contentHTML: cur.content, imageURL: image, publishedAt: date))
+            author: cur.author, summary: cur.summary, contentHTML: cur.content, imageURL: image,
+            publishedAt: date, commentsURL: cur.commentsURL))
     }
 }

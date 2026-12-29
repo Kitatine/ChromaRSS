@@ -57,6 +57,7 @@ final class Article {
     var contentHTML: String?
     var imageURL: String?
     var publishedAt: Date?
+    var commentsURL: String?
     var sortDate: Date
     var isRead: Bool
     var isStarred: Bool
@@ -72,6 +73,7 @@ final class Article {
         contentHTML: String? = nil,
         imageURL: String? = nil,
         publishedAt: Date? = nil,
+        commentsURL: String? = nil,
         profileID: String = FeedProfile.defaultID
     ) {
         self.profileID = profileID
@@ -85,6 +87,7 @@ final class Article {
         self.contentHTML = contentHTML
         self.imageURL = imageURL
         self.publishedAt = publishedAt
+        self.commentsURL = commentsURL
         self.sortDate = publishedAt ?? Date()
         self.isRead = false
         self.isStarred = false
@@ -95,7 +98,16 @@ final class Article {
     }
 
     var resolvedURL: URL? {
-        let trimmed = link.trimmingCharacters(in: .whitespacesAndNewlines)
+        Self.resolveHTTPURL(link)
+    }
+
+    var resolvedCommentsURL: URL? {
+        guard let commentsURL else { return nil }
+        return Self.resolveHTTPURL(commentsURL)
+    }
+
+    private static func resolveHTTPURL(_ rawString: String) -> URL? {
+        let trimmed = rawString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         if let direct = URL(string: trimmed) { return direct }
         if let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed) {
