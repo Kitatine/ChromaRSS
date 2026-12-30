@@ -1118,8 +1118,19 @@ private struct DrawerFeedRowView<MenuContent: View, TrayContent: View>: View {
     @ViewBuilder let contextMenu: () -> MenuContent
     @ViewBuilder let actionTray: () -> TrayContent
 
+    private static var dragResistance: Double { 0.55 }
+
     @State private var dragOffset: CGFloat = 0
     @State private var suppressTapUntil: Date = .distantPast
+
+    /// Hint only reads fully opaque once releasing will actually toggle the tray.
+    private var hintOpacity: Double {
+        let progress = FeedRowSwipePolicy.commitProgress(
+            dx: Double(abs(dragOffset)) / Self.dragResistance,
+            isCurrentlyOpen: isActionsOpen
+        )
+        return progress < 1 ? 0.25 + 0.5 * progress : 1.0
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1128,7 +1139,7 @@ private struct DrawerFeedRowView<MenuContent: View, TrayContent: View>: View {
                     HStack {
                         swipeHint
                             .padding(.leading, 12)
-                            .opacity(min(1.0, Double(dragOffset / 30.0)))
+                            .opacity(hintOpacity)
                         Spacer()
                     }
                 } else if dragOffset < -6 {
@@ -1136,7 +1147,7 @@ private struct DrawerFeedRowView<MenuContent: View, TrayContent: View>: View {
                         Spacer()
                         swipeHint
                             .padding(.trailing, 12)
-                            .opacity(min(1.0, Double(-dragOffset / 30.0)))
+                            .opacity(hintOpacity)
                     }
                 }
 
@@ -1230,12 +1241,13 @@ private struct DrawerFeedRowView<MenuContent: View, TrayContent: View>: View {
         .gesture(
             HorizontalPanGesture(
                 direction: .any,
+                horizontalBias: 1.25,
                 onWillBegin: {
                     gestureGate?.isRowSwipeActive = true
                 },
                 onChanged: { dx, _ in
                     gestureGate?.isRowSwipeActive = true
-                    let clamped = max(-64.0, min(64.0, Double(dx) * 0.55))
+                    let clamped = max(-64.0, min(64.0, Double(dx) * Self.dragResistance))
                     dragOffset = CGFloat(clamped)
                 },
                 onEnded: { dx, dy, vx in
@@ -1317,8 +1329,9 @@ enum HorizontalPanDirection {
     case rightward
 }
 
-/// Native UIPanGestureRecognizer wrapper that locks to horizontal pans only in `gestureRecognizerShouldBegin`,
-/// ensuring vertical `ScrollView` scrolling is never intercepted or stalled.
+/// Native UIPanGestureRecognizer wrapper that locks to horizontal pans only in `gestureRecognizerShouldBegin`
+/// (using accumulated translation when available, velocity otherwise), ensuring vertical `ScrollView`
+/// scrolling is never intercepted or stalled.
 struct HorizontalPanGesture: UIGestureRecognizerRepresentable {
     var direction: HorizontalPanDirection = .any
     var horizontalBias: CGFloat = 1.5
@@ -1344,15 +1357,21 @@ struct HorizontalPanGesture: UIGestureRecognizerRepresentable {
                 return false
             }
             let velocity = pan.velocity(in: pan.view)
+            let translation = pan.translation(in: pan.view)
+            // Instantaneous velocity at recognition time is noisy (thumb arcs often start with a vertical
+            // component); prefer the accumulated translation once it is meaningful, else fall back to velocity.
+            let useTranslation = hypot(translation.x, translation.y) >= 8
+            let sample = useTranslation ? translation : velocity
             switch parent.direction {
             case .leftward:
-                if velocity.x >= 0 { return false }
+                if sample.x >= 0 { return false }
             case .rightward:
-                if velocity.x <= 0 { return false }
+                if sample.x <= 0 { return false }
             case .any:
                 break
             }
-            let allowed = abs(velocity.x) > abs(velocity.y) * parent.horizontalBias && abs(velocity.x) > 12
+            let minimumX: CGFloat = useTranslation ? 4 : 12
+            let allowed = abs(sample.x) > abs(sample.y) * parent.horizontalBias && abs(sample.x) > minimumX
             if allowed {
                 parent.onWillBegin?()
             }
