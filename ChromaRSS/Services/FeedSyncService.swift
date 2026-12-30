@@ -207,6 +207,28 @@ final class FeedSyncService {
         }
     }
 
+    private struct FeedFetchOutcome: Sendable {
+        let url: String
+        let parsed: ParsedFeed?
+        let errorDescription: String?
+        let isCancelled: Bool
+    }
+
+    nonisolated private static func fetchOutcome(for url: String) async -> FeedFetchOutcome {
+        do {
+            let parsed = try await Self.fetch(url)
+            return FeedFetchOutcome(url: url, parsed: parsed, errorDescription: nil, isCancelled: false)
+        } catch {
+            let cancelled = Self.isCancellationError(error)
+            return FeedFetchOutcome(
+                url: url,
+                parsed: nil,
+                errorDescription: cancelled ? nil : error.localizedDescription,
+                isCancelled: cancelled
+            )
+        }
+    }
+
     func refreshAll(feeds: [Feed], isUserInitiated: Bool = false, in context: ModelContext) async {
         guard !feeds.isEmpty else { return }
         let startGeneration = beginRefresh()
@@ -215,37 +237,27 @@ final class FeedSyncService {
         let urls = feeds.map(\.feedURL)
         let maxConcurrency = 6
 
-        let results: [(String, Result<ParsedFeed, Error>)] = await withTaskGroup(of: (String, Result<ParsedFeed, Error>).self) { group in
-            var nextIndex = 0
-            let initialCount = min(maxConcurrency, urls.count)
-            while nextIndex < initialCount {
-                let u = urls[nextIndex]
-                nextIndex += 1
-                group.addTask {
-                    do {
-                        return (u, .success(try await Self.fetch(u)))
-                    } catch {
-                        return (u, .failure(error))
-                    }
+        // Avoid `withTaskGroup` returning `(String, Result<ParsedFeed, Error>)`:
+        // Release `-O`/`wholemodule` builds on Xcode 27.3 + iOS 26.5 crashed inside
+        // `swift::AsyncTask::completeFuture` -> `__cxa_pure_virtual` when tearing down
+        // child tasks returning nested existential `Error` tuples.
+        var outcomes: [FeedFetchOutcome] = []
+        outcomes.reserveCapacity(urls.count)
+        var batchStart = 0
+        while batchStart < urls.count {
+            guard startGeneration == refreshGeneration, !Task.isCancelled else { return }
+            let batchEnd = min(batchStart + maxConcurrency, urls.count)
+            let batchURLs = Array(urls[batchStart..<batchEnd])
+            batchStart = batchEnd
+
+            let tasks = batchURLs.map { url in
+                Task<FeedFetchOutcome, Never> {
+                    await Self.fetchOutcome(for: url)
                 }
             }
-            var collected: [(String, Result<ParsedFeed, Error>)] = []
-            collected.reserveCapacity(urls.count)
-            for await item in group {
-                collected.append(item)
-                if nextIndex < urls.count {
-                    let u = urls[nextIndex]
-                    nextIndex += 1
-                    group.addTask {
-                        do {
-                            return (u, .success(try await Self.fetch(u)))
-                        } catch {
-                            return (u, .failure(error))
-                        }
-                    }
-                }
+            for task in tasks {
+                outcomes.append(await task.value)
             }
-            return collected
         }
 
         // Skip writing results if the user switched or deleted a profile mid-refresh.
@@ -255,21 +267,22 @@ final class FeedSyncService {
         var failedFeeds: [(title: String, reason: String)] = []
         var succeededCount = 0
         var dirty = false
-        for (url, result) in results {
+        for outcome in outcomes {
+            let url = outcome.url
             let feed = feedByURL[url]
             let feedLabel = feed?.title.nilIfEmpty ?? URL(string: url)?.host ?? url
             let errorKey = "\(targetProfileID)|\(url)"
-            switch result {
-            case .success(let parsed):
+            if let parsed = outcome.parsed {
                 succeededCount += 1
                 feedErrors.removeValue(forKey: errorKey)
                 if let feed {
                     apply(parsed, to: feed, in: context)
                     dirty = true
                 }
-            case .failure(let error):
-                if Self.isCancellationError(error) { continue }
-                let reason = error.localizedDescription
+            } else if outcome.isCancelled {
+                continue
+            } else {
+                let reason = outcome.errorDescription ?? "Unknown error"
                 feedErrors[errorKey] = reason
                 Self.logger.error("Refresh failed for \(feedLabel, privacy: .public) (\(url, privacy: .public)): \(reason, privacy: .public)")
                 failedFeeds.append((title: feedLabel, reason: reason))
