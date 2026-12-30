@@ -1,89 +1,144 @@
+<div align="center">
+
+<img src="ChromaRSS/Assets.xcassets/AppIcon.appiconset/AppIcon-128.png" width="96" height="96" alt="ChromaRSS Icon" />
+
 # ChromaRSS
 
-A native **iOS 18.4+ & macOS 15.4+** RSS/Atom/JSON Feed subscriber with a built-in **`WKWebView` + `WKWebExtensionController`** in-app browser — so you can install and run real Chrome extensions (`.crx` / `.zip` Manifest V2 & V3, including **Immersive Translate**) directly on every article without leaving the app.
+**The native iOS & macOS RSS reader with real Chrome Extensions, built-in MCP for AI agents, and zero cloud lock-in.**
 
-![ChromaRSS Mobile Showcase](docs/screenshots/showcase.png)
+[![iOS 18.4+](https://img.shields.io/badge/iOS-18.4%2B-000000?logo=apple)](https://developer.apple.com)
+[![macOS 15.4+](https://img.shields.io/badge/macOS-15.4%2B-000000?logo=apple)](https://developer.apple.com)
+[![Swift 6](https://img.shields.io/badge/Swift-6.0-F05138?logo=swift&logoColor=white)](https://swift.org)
+[![WKWebExtension](https://img.shields.io/badge/Extensions-WKWebExtension%20MV2%2FMV3-4285F4?logo=googlechrome&logoColor=white)](#features)
+[![MCP + OpenAPI 3.1](https://img.shields.io/badge/AI-MCP%20%2B%20OpenAPI%203.1-10A37F)](#connect-your-ai-agent)
+[![Local-First](https://img.shields.io/badge/Privacy-Local--First-22C55E)](#features)
 
-![ChromaRSS Inoreader 3-Column Workspace](docs/screenshots/05-inoreader-workspace.png)
+[Demo](#-demo) · [Why ChromaRSS](#-why-chromarss) · [Features](#-features) · [AI & MCP](#-connect-your-ai-agent) · [Quick Start](#-quick-start)
+
+</div>
+
+---
+
+## Demo
+
+<div align="center">
+<table>
+  <tr>
+    <th align="center">Product Tour (Stream → Reader → Bookmarks → Heatmap → MCP)</th>
+    <th align="center">Live Chrome Extension (Inline Bilingual ZH ⇄ EN)</th>
+  </tr>
+  <tr>
+    <td align="center"><img src="https://raw.githubusercontent.com/Kitatine/ChromaRSS/docs/pr-screenshots/readme-tour.gif" width="290" alt="ChromaRSS Tour GIF" /></td>
+    <td align="center"><img src="https://raw.githubusercontent.com/Kitatine/ChromaRSS/docs/pr-screenshots/readme-bilingual-demo.gif" width="290" alt="ChromaRSS Bilingual Extension GIF" /></td>
+  </tr>
+</table>
+
+<img src="docs/screenshots/05-inoreader-workspace.png" width="92%" alt="ChromaRSS macOS & iPad 3-Column Workspace" />
+</div>
+
+---
 
 ## Why ChromaRSS?
 
-On iOS, standalone Google Chrome does not support desktop Chrome extensions, and `SFSafariViewController` does not expose Safari Web Extensions inside third-party apps. Starting in **iOS 18.4** (and macOS 15.4), Apple's WebKit added native `WKWebExtension` / `WKWebExtensionController` APIs. ChromaRSS pairs a local SwiftData RSS reader with an embedded multi-tab browser wired directly to `WKWebExtensionController`.
+Desktop Chrome extensions don't run on iOS, and most modern readers lock you into a subscription cloud. **ChromaRSS** pairs a fast, native SwiftUI + SwiftData RSS engine with WebKit's new **`WKWebExtensionController`** — so your favorite extensions (like **Immersive Translate**), your AI agents, and your data all live together on-device.
+
+| Capability | ChromaRSS | Traditional iOS RSS | Web / Electron Readers |
+|---|:---:|:---:|:---:|
+| Native SwiftUI / SwiftData speed | **Yes** | Yes | No |
+| **Real Chrome Extensions on iOS** (`.crx`/`.zip`, MV2/MV3) | **Yes** | No | No |
+| **Built-in local MCP + OpenAPI 3.1** for AI agents | **Yes** | No | Rarely |
+| Cross-source dedup, `commentsURL` & native RSS auto-discovery | **Yes** | Partial | Partial |
+| `rsshub://` with automatic public mirror failover | **Yes** | No | Partial |
+| Local-first + bounded iCloud Drive backups (zero account) | **Yes** | Cloud sync | Account required |
+
+---
 
 ## Features
 
-- **Multi-Profile Workspaces & Custom Avatars**
-  - Create **blank Profiles** (0 feeds, 0 folders — no forced starter feeds) or switch between completely isolated reading workspaces
-  - Backed by separate per-profile SwiftData SQLite stores so feeds, folders, read states, and the same RSS URL stay 100% isolated across Profiles
-  - Customize each Profile with a **custom photo from Photos or Files** (auto-cropped square avatar), SF Symbol icon, and Accent color
-  - Installed **Chrome extensions stay shared across all Profiles**, keeping your Immersive Translate setup and login intact everywhere
-- **Feed Groups / Folders & Direct Management**
-  - Filter both Stream and Library views by individual **Group / Folder** (`Tech`, `Foreign Language`, or custom groups) without mixing feeds
-  - Create/edit groups (`ManageGroupSheet`), move feeds across groups, and unsubscribe/delete feeds directly from `⋯` menus, Edit mode, or swipe actions
-- **Glass UI & Reading Style Studio**
-  - Switch live between **Liquid Glass**, **Frosted Glass**, and **Classic Solid** card materials with 5 Accent Tints (`Indigo`, `Ocean`, `Emerald`, `Coral`, `Plum`), Light/Sepia/Dark/System themes, and Magazine / Cards / Compact layouts
-- **Local RSS, Atom, & JSON Feed Engine (`ChromaRSSCore`)**
-  - Parses RSS 2.0, RSS 1.0 (RDF), Atom 1.0, and JSON Feed 1.1
-  - Automatic feed discovery from website URLs (`<link rel="alternate">` + common feed endpoints)
-  - OPML 2.0 import & export per Profile
-  - Starter feed presets (including Japanese & French feeds for testing translation plugins)
-- **In-App Chrome-Extension Browser (`WKWebExtensionController`)**
-  - **One-Tap Install Immersive Translate** from Chrome Web Store with automatic **GitHub Releases `.zip` fallback**, HTTP/3 QUIC retry hardening, and MV3 `background.service_worker` → iOS Event Page normalization
-  - Install any Chrome extension from a **Chrome Web Store URL / Extension ID**, a **direct `.crx`/`.zip` URL**, or **Files (`.zip` / `.crx`)**
-  - Pure-Swift **CRX2/CRX3 unwrapper** + **Deflate/Stored ZIP extractor** with Zip-Slip path traversal protection
-  - Persistent `chrome.storage` across launches via stable `WKWebExtensionContext.uniqueIdentifier`
-  - Multi-tab support, compact bottom toolbar (`Popup` + `Translate` triggers), popup sheets, and extension options/login pages (`webkit-extension://`)
-- **Built-in Starter Extension (`Bilingual Reader Helper`)**
-  - Ships bundled inside `ChromaRSS.app` as a ready-to-test MV3 extension with a floating `文A` button, paragraph bilingual callouts, popup UI, and `chrome.storage.local` persistence
+- **Real Chrome Extensions on iOS & macOS (`WKWebExtensionController`)** — One-tap install **Immersive Translate** (with GitHub Releases fallback), or load any Chrome Web Store URL, `.crx`, or `.zip` (pure-Swift CRX2/CRX3 + ZIP extractor with Zip-Slip protection). Ships with a built-in **`bilingual-helper` v2.0** extension for instant ZH ⇄ EN inline translation.
+- **Immersive Reader & Authenticated Full Text** — Bundled **Defuddle** high-fidelity extractor, sign-in-once persistent `WKWebsiteDataStore` sessions for member/paywalled sites, 12-hour scroll & feed resume (`~86 KB` worst-case RAM), and native `Save Snippet` in the selection edit menu.
+- **High-Signal Stream & Fast Triage** — Strips tracking params (`utm_*`, `ref`, etc.), folds cross-source duplicates while preserving source provenance and `commentsURL` discussion badges, auto-converts proxy URLs to official native RSS/Atom, supports `rsshub://` with public mirror failover, and offers **one-tap `Read All` with 4s Undo** across stream, drawer tray, and context menus.
+- **AI-Ready Local MCP + OpenAPI 3.1 Bridge** — Exposes 8 tools (`list_profiles`, `list_feeds`, `get_articles`, `get_article_content`, `list_bookmarks`, `save_bookmark`, `subscribe_feed`, `mark_articles_read`) over `127.0.0.1:41937` with Bearer auth, plus a zero-dependency Python `stdio` server and cross-platform Agent Skill.
+- **Bookmarks, Selection Snippets & Reading Heatmap** — Dedicated Bookmarks tab with multi-select `#tag` filtering, full-length quote capture (20,000 chars), and a GitHub-style daily check-in contribution graph tracking active and longest streaks (unaffected by bulk `Mark All Read`).
+- **Multi-Profile Workspaces & Bounded Storage Hygiene** — Isolated profiles (with **Editor's Pick** onboarding, custom avatars, drag-to-reorder groups, and shared extensions), adaptive **iPhone Duo** layout, rolling **≤ 5 snapshots / ≤ 5 MB** local & optional iCloud Drive auto-backups, and automatic cache/HTML retention caps so app storage never balloons.
 
-## Installing Immersive Translate
+---
 
-1. Open the **Plugins** tab in ChromaRSS and tap **One-Tap Install Immersive Translate** (or `+` to install any `.crx` / `.zip` Chrome extension).
-2. ChromaRSS automatically downloads, normalizes MV3 background scripts for iOS `WKWebExtension`, and grants website permissions so translation activates immediately (with automatic GitHub Releases fallback if Chrome Web Store is unreachable).
-3. Open any foreign-language article — it launches directly inside the extension browser with Immersive Translate's floating widget, native **Popup**, and **Translate** button ready in the bottom toolbar.
+## Connect Your AI Agent
 
-## Architecture
+Enable **Settings → AI & MCP Integration** inside ChromaRSS, then wire up Claude Desktop, Claude Code, Gemini CLI, or ChatGPT Actions using the bundled zero-dependency server ([`mcp/chromarss_mcp.py`](mcp/chromarss_mcp.py)) and skill ([`skills/chromarss/SKILL.md`](skills/chromarss/SKILL.md)):
+
+```json
+{
+  "mcpServers": {
+    "chromarss": {
+      "command": "python3",
+      "args": ["/path/to/ChromaRSS/mcp/chromarss_mcp.py"]
+    }
+  }
+}
+```
+
+> Works live against the in-app HTTP bridge when ChromaRSS is open, and falls back to read-only SwiftData SQLite access on macOS when closed. See [`mcp/README.md`](mcp/README.md) for OpenAPI 3.1 / Custom GPT Actions setup.
+
+---
+
+## Quick Start
+
+**Requirements:** Xcode 16.3+ · iOS 18.4+ or macOS 15.4+
+
+```bash
+git clone https://github.com/Kitatine/ChromaRSS.git
+cd ChromaRSS
+open ChromaRSS.xcodeproj
+```
+
+1. Create a gitignored `ChromaRSS/LocalSigning.xcconfig` with your Apple Team ID (optional — keeps `project.pbxproj` clean):
+   ```xcconfig
+   DEVELOPMENT_TEAM = YOUR_TEAM_ID
+   ```
+2. Select the **ChromaRSS** target, pick your iPhone/iPad (iOS 18.4+) or Mac, and press **Run (`Cmd+R`)**.
+
+<details>
+<summary><b>Architecture & Tests</b></summary>
 
 ```text
 ChromaRSS/
-├── Packages/ChromaRSSCore/       # Pure-Swift package (RSS/Atom/JSON parser, OPML, discovery, CRX2/3 + ZIP unpacker)
+├── Packages/ChromaRSSCore/       # Pure-Swift package: RSS/Atom/JSON parser, OPML, discovery, dedup, backup/storage codecs, heatmap, CRX/ZIP unpacker
 ├── ChromaRSS/
-│   ├── App/                      # App entry point, RootTabView, screenshot harness
-│   ├── Design/                   # Liquid Glass, Frosted Glass, Classic Solid tokens & Canvas orbs
-│   ├── Models/                   # SwiftData Feed & Article models + AppSettings
-│   ├── Services/                 # ProfileManager, FeedSyncService, ExtensionManager (WKWebExtensionControllerDelegate), BrowserSession
-│   ├── Views/                    # Stream, Library Bento, Manage Profiles/Groups sheets, Extension Browser/Manager, Settings
-│   └── BundledExtensions/        # Built-in MV3 Bilingual Reader Helper extension
+│   ├── App/                      # Entry point, RootTabView, DrawerOverlayHost
+│   ├── Design/                   # Liquid Glass / Frosted / Solid tokens & Canvas background
+│   ├── Models/                   # Unified SwiftData models (Feed, Article, BookmarkItem) + AppSettings
+│   ├── Services/                 # ProfileManager, FeedSyncService, ExtensionManager, LocalReaderServer, LocalMCPServer, Backup & Storage maintenance
+│   ├── Views/                    # Stream, Bookmarks, Library, NativeArticleReaderView, InoreaderDrawerView, Settings, Heatmap
+│   └── BundledExtensions/        # Built-in MV3 bilingual-helper v2.0.0
+├── mcp/                          # Zero-dependency Python stdio MCP server + tests
+├── skills/chromarss/             # Cross-platform Agent Skill
 └── scripts/generate_xcodeproj.py # Deterministic Xcode project generator
 ```
 
-## Building & Running
-
-### Requirements
-- Xcode 16.3+ (iOS 18.4 SDK / macOS 15.4 SDK)
-- An iPhone or iPad running **iOS 18.4+** (or an iOS 18.4+ Simulator runtime, or macOS 15.4+)
-
-### Steps
-1. Open `ChromaRSS.xcodeproj` in Xcode.
-2. Select the **ChromaRSS** target → **Signing & Capabilities** → choose your Apple ID Development Team (for running on your iPhone/iPad).
-3. Select your iPhone/iPad (iOS 18.4+) or Mac and press **Run (`Cmd+R`)**.
-
-### Regenerating `.xcodeproj` & Running Core Unit Tests
 ```bash
-# Run pure-Swift unit tests
-cd Packages/ChromaRSSCore
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test
+# Run pure-Swift core unit tests (80 tests)
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test --package-path Packages/ChromaRSSCore
+
+# Run Python MCP server tests
+python3 -m unittest mcp/test_chromarss_mcp.py -v
 
 # Regenerate ChromaRSS.xcodeproj after adding/removing Swift files
 python3 scripts/generate_xcodeproj.py
 ```
 
-## Screenshots
+</details>
 
-| Isolated Profile Stream & Groups | Live Immersive Translate (`v1.36.1`) | Chrome Plugin Studio |
+<details>
+<summary><b>Full Screenshot Gallery</b></summary>
+
+| Isolated Stream & Groups | Live Immersive Translate | Chrome Plugin Studio |
 | :---: | :---: | :---: |
 | ![Stream](docs/screenshots/01-feeds.png) | ![Extension Browser](docs/screenshots/02-extension-browser.png) | ![Plugins](docs/screenshots/03-extension-manager.png) |
 
-| Library Bento & Feed Management | Multi-Profile & Custom Avatars | Glass Style Studio & Settings |
+| Library Bento & Management | Multi-Profile & Avatars | Glass Style Studio & Settings |
 | :---: | :---: | :---: |
 | ![Library](docs/screenshots/04-library-bento.png) | ![Profiles](docs/screenshots/06-profiles-avatars.png) | ![Settings](docs/screenshots/07-settings-glass.png) |
+
+</details>
