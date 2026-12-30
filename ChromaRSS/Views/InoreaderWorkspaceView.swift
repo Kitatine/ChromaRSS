@@ -169,12 +169,14 @@ struct InoreaderWorkspaceView: View {
         let groups = Dictionary(grouping: feeds) { FeedGrouping.folderName(for: $0) }
 
         return List(selection: selectionBinding) {
-            Section {
-                ReadingHeatmapCompactCard {
-                    showReadingHeatmap = true
+            if settings.showReadingActivity {
+                Section {
+                    ReadingHeatmapCompactCard {
+                        showReadingHeatmap = true
+                    }
+                    .listRowInsets(EdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6))
+                    .listRowBackground(Color.clear)
                 }
-                .listRowInsets(EdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6))
-                .listRowBackground(Color.clear)
             }
 
             Section("Smart Streams") {
@@ -419,13 +421,15 @@ struct InoreaderWorkspaceView: View {
                 }
                 .buttonStyle(.plain)
 
-                sidebarBadgeRow(
-                    title: "Chrome Plugins",
-                    systemImage: "puzzlepiece.extension.fill",
-                    tint: ChromaPalette.emerald,
-                    count: manager.enabledRecords.count
-                )
-                .tag(WorkspaceSidebarItem.extensions)
+                if settings.showPlugins {
+                    sidebarBadgeRow(
+                        title: "Chrome Plugins",
+                        systemImage: "puzzlepiece.extension.fill",
+                        tint: ChromaPalette.emerald,
+                        count: manager.enabledRecords.count
+                    )
+                    .tag(WorkspaceSidebarItem.extensions)
+                }
 
                 Label("Settings", systemImage: "gearshape.fill")
                     .contentShape(Rectangle())

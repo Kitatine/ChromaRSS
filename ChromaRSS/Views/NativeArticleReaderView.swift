@@ -54,6 +54,7 @@ struct NativeArticleReaderView: View {
     @State private var activeBodyHTML: String = ""
     @State private var isFetchingFullText = false
     @State private var hasTriggeredAutoTranslate = false
+    @State private var showingTranslationSetup = false
     @State private var isTranslationActive = false
     @State private var statusBanner: String?
     @State private var showSiteLogin = false
@@ -156,6 +157,19 @@ struct NativeArticleReaderView: View {
         let currentSelection = session?.selectedText ?? ""
 
         readerWithLifecycle(activeTab: activeTab, currentSelection: currentSelection)
+            .sheet(isPresented: $showingTranslationSetup) {
+                NavigationStack {
+                    ExtensionManagerView(embedsNavigationStack: false)
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("Done") { showingTranslationSetup = false }
+                            }
+                        }
+                }
+                #if os(macOS)
+                .frame(minWidth: 540, minHeight: 540)
+                #endif
+            }
             .sheet(isPresented: $showSiteLogin) {
                 if let url = itemResolvedURL {
                     SiteLoginSheet(siteURL: url, siteTitle: itemSourceTitle) {
@@ -197,8 +211,8 @@ struct NativeArticleReaderView: View {
         .toolbar {
             if #available(iOS 27.0, macOS 26.1, *) {
                 ToolbarItemGroup(placement: .chromaTrailing) {
-                    translatePillButton(tab: activeTab)
-                    pluginMenuButton(tab: activeTab)
+                    if settings.showTranslation { translatePillButton(tab: activeTab) }
+                    if settings.showPlugins { pluginMenuButton(tab: activeTab) }
                 }
                 .visibilityPriority(.automatic)
 
@@ -215,8 +229,8 @@ struct NativeArticleReaderView: View {
                 .visibilityPriority(.high)
             } else {
                 ToolbarItemGroup(placement: .chromaTrailing) {
-                    translatePillButton(tab: activeTab)
-                    pluginMenuButton(tab: activeTab)
+                    if settings.showTranslation { translatePillButton(tab: activeTab) }
+                    if settings.showPlugins { pluginMenuButton(tab: activeTab) }
 
                     if itemResolvedURL != nil {
                         modeToggleButton(tab: activeTab)
@@ -774,6 +788,9 @@ struct NativeArticleReaderView: View {
             #else
             translatePillButtonFallback(record: record, tab: tab)
             #endif
+        } else {
+            Button("Set Up Translation", systemImage: "character.bubble") { showingTranslationSetup = true }
+                .labelStyle(.iconOnly)
         }
     }
 
@@ -798,7 +815,7 @@ struct NativeArticleReaderView: View {
     @ViewBuilder
     private func pluginMenuButton(tab: BrowserTabAdapter?) -> some View {
         @Bindable var settings = settings
-        if let record = manager.preferredTranslationExtensionRecord {
+        if let record = manager.preferredTranslationExtensionRecord ?? manager.enabledRecords.first {
             let primaryCommands = manager.primaryTranslateCommands(for: record.id)
             let engineCommands = manager.engineTranslateCommands(for: record.id)
 
@@ -829,8 +846,10 @@ struct NativeArticleReaderView: View {
                     }
                 }
 
-                Section {
-                    Toggle("Auto-Translate in Reader", isOn: $settings.autoTranslateInReader)
+                if settings.showTranslation {
+                    Section {
+                        Toggle("Auto-Translate in Reader", isOn: $settings.autoTranslateInReader)
+                    }
                 }
 
                 Section {
@@ -864,7 +883,7 @@ struct NativeArticleReaderView: View {
     @ViewBuilder
     private func modeToggleButton(tab: BrowserTabAdapter?) -> some View {
         let title = mode == .nativeReader ? "Web" : "Reader"
-        let icon = mode == .nativeReader ? "safari" : "doc.text.fill"
+        let icon = mode == .nativeReader ? "globe" : "doc.text.fill"
         #if os(iOS)
         if #available(iOS 27.1, *) {
             AdaptiveToolbarActionLabel(
@@ -876,7 +895,7 @@ struct NativeArticleReaderView: View {
             ) {
                 switchDisplayMode(tab: tab)
             }
-            .accessibilityLabel(mode == .nativeReader ? "View Original Webpage" : "Back to Native Reader")
+            .accessibilityLabel(mode == .nativeReader ? "View Original Webpage in ChromaRSS" : "Back to Native Reader")
         } else {
             modeToggleButtonFallback(title: title, icon: icon, tab: tab)
         }
@@ -896,7 +915,7 @@ struct NativeArticleReaderView: View {
                 .background(theme.elevatedColor, in: Capsule())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(mode == .nativeReader ? "View Original Webpage" : "Back to Native Reader")
+        .accessibilityLabel(mode == .nativeReader ? "View Original Webpage in ChromaRSS" : "Back to Native Reader")
     }
 
     private func discussionButton(url: URL, tab: BrowserTabAdapter?) -> some View {
@@ -1521,7 +1540,7 @@ struct NativeArticleReaderView: View {
 
     private func maybeRunAutoTranslate(tab: BrowserTabAdapter?) {
         let forceSimTranslate = CommandLine.arguments.contains("--sim-reader-translate")
-        guard (settings.autoTranslateInReader || forceSimTranslate),
+        guard ((settings.showTranslation && settings.autoTranslateInReader) || forceSimTranslate),
               mode == .nativeReader,
               !hasTriggeredAutoTranslate,
               let record = manager.preferredTranslationExtensionRecord,

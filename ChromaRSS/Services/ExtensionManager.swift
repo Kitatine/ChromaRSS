@@ -422,7 +422,7 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
            contexts[immersive.id] != nil {
             return immersive
         }
-        return enabledRecords.first { translateCommand(for: $0.id) != nil } ?? enabledRecords.first
+        return enabledRecords.first { translateCommand(for: $0.id) != nil }
     }
 
     func command(withID commandID: String, for id: String) -> WKWebExtension.Command? {
@@ -757,8 +757,8 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
                let cmd = contexts[imt.id]?.commands.first(where: { $0.id == "translateWithGoogle" }) {
                 performCommand(cmd, for: imt.id, in: session.activeTab)
                 try? await Task.sleep(for: .milliseconds(4500))
-            } else if wantsTranslate, let imt = installedImmersiveRecord, let cmd = translateCommand(for: imt.id) {
-                performCommand(cmd, for: imt.id, in: session.activeTab)
+            } else if wantsTranslate, let translator = preferredTranslationExtensionRecord, let cmd = translateCommand(for: translator.id) {
+                performCommand(cmd, for: translator.id, in: session.activeTab)
                 try? await Task.sleep(for: .milliseconds(4500))
             }
 
@@ -771,7 +771,7 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
                 let js = """
                 (() => {
                   const host = document.querySelector('#immersive-translate-popup');
-                  const wrappers = document.querySelectorAll('.immersive-translate-target-wrapper, [class*="immersive-translate-target"], font.immersive-translate-target-inner').length;
+                  const wrappers = document.querySelectorAll('.chroma-bilingual-translation:not(.chroma-bilingual-loading), .immersive-translate-target-wrapper, [class*="immersive-translate-target"], font.immersive-translate-target-inner').length;
                   return JSON.stringify({
                     url: location.href,
                     title: document.title,

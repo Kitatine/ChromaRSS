@@ -3,6 +3,7 @@ import SwiftData
 
 struct FeedsListView: View {
     let profileID: String
+    let embedsNavigationStack: Bool
 
     @Environment(\.modelContext) private var modelContext
     @Environment(\.chromaTheme) private var theme
@@ -14,7 +15,8 @@ struct FeedsListView: View {
     @Query private var feeds: [Feed]
     @Query private var allArticles: [Article]
 
-    init(profileID: String = FeedProfile.defaultID) {
+    init(profileID: String = FeedProfile.defaultID, embedsNavigationStack: Bool = true) {
+        self.embedsNavigationStack = embedsNavigationStack
         self.profileID = profileID
         let pid = profileID
         _feeds = Query(filter: #Predicate { $0.profileID == pid }, sort: \Feed.title)
@@ -33,91 +35,97 @@ struct FeedsListView: View {
     @State private var hasAppliedLaunchArgs = false
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if feeds.isEmpty {
-                    emptyState
-                } else {
-                    feedsDashboard
+        if embedsNavigationStack {
+            NavigationStack { libraryContent }
+        } else {
+            libraryContent
+        }
+    }
+
+    private var libraryContent: some View {
+        Group {
+            if feeds.isEmpty {
+                emptyState
+            } else {
+                feedsDashboard
+            }
+        }
+        .chromaCanvasBackground()
+        .navigationTitle("Library")
+        .toolbar {
+            if #available(iOS 26.0, macOS 26.0, *) {
+                ToolbarItem(placement: .chromaLeading) {
+                    HStack(spacing: ChromaSpacing.xs) {
+                        ProfileSwitcherButton()
+                        if sync.isRefreshing {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                    }
+                }
+                .sharedBackgroundVisibility(.hidden)
+            } else {
+                ToolbarItem(placement: .chromaLeading) {
+                    HStack(spacing: ChromaSpacing.xs) {
+                        ProfileSwitcherButton()
+                        if sync.isRefreshing {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                    }
                 }
             }
-            .chromaCanvasBackground()
-            .navigationTitle("Library")
-            .toolbar {
-                if #available(iOS 26.0, macOS 26.0, *) {
-                    ToolbarItem(placement: .chromaLeading) {
-                        HStack(spacing: ChromaSpacing.xs) {
-                            ProfileSwitcherButton()
-                            if sync.isRefreshing {
-                                ProgressView()
-                                    .controlSize(.small)
-                            }
-                        }
-                    }
-                    .sharedBackgroundVisibility(.hidden)
-                } else {
-                    ToolbarItem(placement: .chromaLeading) {
-                        HStack(spacing: ChromaSpacing.xs) {
-                            ProfileSwitcherButton()
-                            if sync.isRefreshing {
-                                ProgressView()
-                                    .controlSize(.small)
-                            }
-                        }
-                    }
-                }
-                ToolbarItemGroup(placement: .chromaTrailing) {
+            ToolbarItemGroup(placement: .chromaTrailing) {
+                Menu {
                     AppearanceMenuButton()
-                    Menu {
-                        Button { manageGroupTarget = .createNew } label: {
-                            Label("New Feed Group…", systemImage: "folder.badge.plus")
-                        }
-                        Button {
-                            withAnimation(.snappy(duration: 0.2)) {
-                                isEditingFeeds.toggle()
-                            }
-                        } label: {
-                            Label(isEditingFeeds ? "Done Managing Feeds" : "Manage & Delete Feeds",
-                                  systemImage: isEditingFeeds ? "checkmark.circle" : "trash")
-                        }
-                        Divider()
-                        Button { Task { await sync.refreshAll(feeds: feeds, isUserInitiated: true, in: modelContext) } } label: {
-                            Label("Refresh All Feeds", systemImage: "arrow.clockwise")
-                        }
-                        Button { importing = true } label: {
-                            Label("Import OPML…", systemImage: "square.and.arrow.down")
-                        }
-                        Button {
-                            exportDoc = OPMLDocument(text: sync.exportOPML(feeds: feeds))
-                            exporting = true
-                        } label: {
-                            Label("Export OPML…", systemImage: "square.and.arrow.up")
-                        }
-                        .disabled(feeds.isEmpty)
-                    } label: {
-                        Label("Feed Options", systemImage: "ellipsis.circle")
-                            .labelStyle(.iconOnly)
+                    Button { manageGroupTarget = .createNew } label: {
+                        Label("New Feed Group…", systemImage: "folder.badge.plus")
                     }
-                    Button("Add Feed", systemImage: "plus") { showAdd = true }
+                    Button {
+                        withAnimation(.snappy(duration: 0.2)) {
+                            isEditingFeeds.toggle()
+                        }
+                    } label: {
+                        Label(isEditingFeeds ? "Done Managing Feeds" : "Manage & Delete Feeds",
+                              systemImage: isEditingFeeds ? "checkmark.circle" : "trash")
+                    }
+                    Divider()
+                    Button { Task { await sync.refreshAll(feeds: feeds, isUserInitiated: true, in: modelContext) } } label: {
+                        Label("Refresh All Feeds", systemImage: "arrow.clockwise")
+                    }
+                    Button { importing = true } label: {
+                        Label("Import OPML…", systemImage: "square.and.arrow.down")
+                    }
+                    Button {
+                        exportDoc = OPMLDocument(text: sync.exportOPML(feeds: feeds))
+                        exporting = true
+                    } label: {
+                        Label("Export OPML…", systemImage: "square.and.arrow.up")
+                    }
+                    .disabled(feeds.isEmpty)
+                } label: {
+                    Label("Feed Options", systemImage: "ellipsis.circle")
                         .labelStyle(.iconOnly)
                 }
+                Button("Add Feed", systemImage: "plus") { showAdd = true }
+                    .labelStyle(.iconOnly)
             }
-            .sheet(isPresented: $showAdd) { AddFeedSheet() }
-            .sheet(item: $manageGroupTarget) { ManageGroupSheet(target: $0) }
-            .fileImporter(isPresented: $importing, allowedContentTypes: [.xml, .plainText, .data]) { result in
-                Task { await importOPML(result) }
-            }
-            .fileExporter(isPresented: $exporting, document: exportDoc, contentType: .xml,
-                          defaultFilename: "ChromaRSS-Subscriptions.opml") { _ in }
-            .alert("ChromaRSS", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
-                Button("OK", role: .cancel) {}
-            } message: { Text(message ?? "") }
-            .onAppear {
-                guard !hasAppliedLaunchArgs else { return }
-                hasAppliedLaunchArgs = true
-                if let launchGroup = AppSettings.launchValue("--sim-group") {
-                    selectedGroup = launchGroup
-                }
+        }
+        .sheet(isPresented: $showAdd) { AddFeedSheet() }
+        .sheet(item: $manageGroupTarget) { ManageGroupSheet(target: $0) }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.xml, .plainText, .data]) { result in
+            Task { await importOPML(result) }
+        }
+        .fileExporter(isPresented: $exporting, document: exportDoc, contentType: .xml,
+                      defaultFilename: "ChromaRSS-Subscriptions.opml") { _ in }
+        .alert("ChromaRSS", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(message ?? "") }
+        .onAppear {
+            guard !hasAppliedLaunchArgs else { return }
+            hasAppliedLaunchArgs = true
+            if let launchGroup = AppSettings.launchValue("--sim-group") {
+                selectedGroup = launchGroup
             }
         }
     }

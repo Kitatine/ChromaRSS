@@ -362,7 +362,7 @@ final class BrowserTabAdapter: NSObject, WKWebExtensionTab, WKNavigationDelegate
 }
 
 @MainActor
-private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
     private let onMessage: @MainActor (WKScriptMessage) -> Void
 
     init(onMessage: @escaping @MainActor (WKScriptMessage) -> Void) {
@@ -388,7 +388,7 @@ final class BrowserSession {
     @ObservationIgnored var onScrollProgress: ((Double, Double) -> Void)?
     @ObservationIgnored private var isEnded = false
 
-    private static let selectionObserverScriptSource = """
+    static let selectionObserverScriptSource = """
     (function() {
       if (window.__chromaSelectionHooked) return;
       window.__chromaSelectionHooked = true;

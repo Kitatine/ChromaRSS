@@ -21,6 +21,7 @@ struct BookmarksView: View {
     @Environment(\.chromaAccent) private var accent
     @Environment(\.chromaHeadlineDesign) private var headlineDesign
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(SidebarLesson.self) private var lesson: SidebarLesson?
     @Environment(ProfileManager.self) private var profileManager
 
     @Query private var bookmarks: [BookmarkItem]
@@ -88,6 +89,10 @@ struct BookmarksView: View {
         return counts
             .map { TagCount(tag: canonical[$0.key] ?? $0.key, lowercased: $0.key, count: $0.value) }
             .sorted { lhs, rhs in
+                if let target = lesson?.snippetTag?.lowercased(),
+                   lhs.lowercased == target || rhs.lowercased == target {
+                    return lhs.lowercased == target && rhs.lowercased != target
+                }
                 if lhs.count != rhs.count { return lhs.count > rhs.count }
                 return lhs.tag.localizedCaseInsensitiveCompare(rhs.tag) == .orderedAscending
             }
@@ -147,13 +152,13 @@ struct BookmarksView: View {
                         ) {
                             ForEach(visible) { item in
                                 bookmarkCard(item)
-                                    .contextMenu { bookmarkContextMenu(item) }
+                                    .contextMenu { if lesson == nil { bookmarkContextMenu(item) } }
                             }
                         }
                     } else {
                         ForEach(visible) { item in
                             bookmarkCard(item)
-                                .contextMenu { bookmarkContextMenu(item) }
+                                .contextMenu { if lesson == nil { bookmarkContextMenu(item) } }
                         }
                     }
                 }
@@ -215,6 +220,7 @@ struct BookmarksView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Add URL Bookmark")
+                .disabled(lesson != nil)
             }
         }
         .sheet(isPresented: $showAddSheet) {
@@ -227,7 +233,23 @@ struct BookmarksView: View {
             NativeArticleReaderView(bookmark: item)
         }
         .onAppear {
-            applyLaunchHooksIfNeeded()
+            if lesson == nil { applyLaunchHooksIfNeeded() }
+        }
+        .onChange(of: kindFilter) { _, _ in updateLesson() }
+        .onChange(of: selectedTags) { _, _ in updateLesson() }
+        .onChange(of: searchText) { _, _ in updateLesson() }
+    }
+
+    private func updateLesson() {
+        guard let lesson else { return }
+        if kindFilter != .snippets {
+            lesson.step = .filter
+        } else if !filteredBookmarks.contains(where: { $0.id == lesson.snippetID }) {
+            lesson.step = .noMatch
+        } else if let tag = lesson.snippetTag, !selectedTags.contains(tag.lowercased()) {
+            lesson.step = .tag
+        } else {
+            lesson.step = .finished
         }
     }
 
@@ -259,6 +281,7 @@ struct BookmarksView: View {
                             .chromaPillSurface(theme: theme, isSelected: isSelected)
                         }
                         .buttonStyle(.plain)
+                        .guideFocus(lesson?.step == .filter && kind == .snippets)
                     }
 
                     if !selectedTags.isEmpty || kindFilter != .all || !searchText.isEmpty {
@@ -273,9 +296,11 @@ struct BookmarksView: View {
                         .foregroundStyle(accent.color)
                         .padding(.horizontal, 8)
                         .buttonStyle(.plain)
+                        .guideFocus(lesson?.step == .noMatch)
                     }
                 }
                 .padding(.horizontal, ChromaSpacing.m)
+                .padding(.vertical, lesson == nil ? 0 : 6)
             }
             .clipped()
             .padding(.top, ChromaSpacing.xs)
@@ -319,9 +344,12 @@ struct BookmarksView: View {
                                 .chromaPillSurface(theme: theme, isSelected: isSelected)
                             }
                             .buttonStyle(.plain)
+                            .disabled(lesson != nil && lesson?.snippetTag?.lowercased() != entry.lowercased)
+                            .guideFocus(lesson?.step == .tag && lesson?.snippetTag?.lowercased() == entry.lowercased)
                         }
                     }
                     .padding(.horizontal, ChromaSpacing.m)
+                    .padding(.vertical, lesson == nil ? 0 : 6)
                 }
                 .clipped()
             }
@@ -506,6 +534,7 @@ struct BookmarksView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Edit Tags and Note")
+                .disabled(lesson != nil)
             }
         }
         .padding(ChromaSpacing.m)

@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftData
 import ChromaRSSCore
 
 struct ProfileOnboardingView: View {
@@ -9,10 +8,12 @@ struct ProfileOnboardingView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(AppSettings.self) private var settings
     @Environment(ProfileManager.self) private var profileManager
-    @Environment(FeedSyncService.self) private var syncService
     @Environment(\.chromaTheme) private var theme
     @Environment(\.chromaAccent) private var accent
 
+    @State private var includePlugins = false
+    @State private var browsingPresets = false
+    @State private var guideClosed = false
     @State private var selectedPresetIDs: Set<String> = ["editors-pick"]
     @State private var expandedPresetID: String? = nil
     @State private var isApplying = false
@@ -37,43 +38,101 @@ struct ProfileOnboardingView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: ChromaSpacing.l) {
-                    heroHeader
-                        .frame(maxWidth: 680, alignment: .leading)
-
-                    FoldAwareCardGrid(
-                        baseSpacing: ChromaSpacing.s,
-                        rowSpacing: ChromaSpacing.s,
-                        minTwoColumnWidth: 560,
-                        uniformRowHeights: false
-                    ) {
-                        ForEach(ProfilePreset.all) { preset in
-                            presetCard(preset)
+            if isFirstLaunch && !guideClosed {
+                ReadingGuide { guideClosed = true }
+                    .environment(\.guideShowsPlugins, includePlugins)
+            } else if isFirstLaunch && !browsingPresets {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: ChromaSpacing.l) {
+                        Text("Choose your feeds").font(.largeTitle.bold()).fontDesign(.serif)
+                        Text("Start with a curated profile or choose your own. You can change it later.")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                        if let preset = selectedPresets.first {
+                            DisclosureGroup {
+                                ForEach(preset.folderNames, id: \.self) { name in
+                                    let group = preset.feeds.filter { $0.folder == name }
+                                    DisclosureGroup("\(name) · \(group.count)") {
+                                        ForEach(group) { feed in
+                                            Text(feed.title)
+                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                                .padding(.vertical, 3)
+                                        }
+                                    }
+                                    .font(.subheadline)
+                                }
+                            } label: {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(preset.name).font(.headline)
+                                    Text("\(preset.feeds.count) feeds · \(preset.folderNames.count) groups")
+                                        .font(.subheadline).foregroundStyle(.secondary)
+                                }
+                            }
                         }
+                        Button("Browse all profiles…") { browsingPresets = true }
+                        Toggle("Show plugin controls", isOn: $includePlugins)
+                            .font(.subheadline)
+                        Text("Change this anytime in Settings → Explore.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Button("Replay Quick Guide") { guideClosed = false }
                     }
+                    .padding(ChromaSpacing.l)
+                    .frame(maxWidth: 540, alignment: .leading)
+                    .frame(maxWidth: .infinity)
                 }
-                .padding(ChromaSpacing.m)
-                .padding(.bottom, ChromaSpacing.s)
-                .frame(maxWidth: 960)
-                .frame(maxWidth: .infinity)
-            }
-            .chromaCanvasBackground()
-            .chromaInlineTitle()
-            .toolbar {
-                if !isFirstLaunch {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") { dismiss() }
-                    }
-                }
-            }
-            .chromaSafeAreaBar(edge: .bottom) {
-                bottomActionBar
+                .chromaCanvasBackground()
+                .chromaSafeAreaBar(edge: .bottom) { bottomActionBar }
+            } else {
+                presetPicker
             }
         }
+        .interactiveDismissDisabled(isFirstLaunch)
         #if os(macOS)
         .frame(minWidth: 580, idealWidth: 660, minHeight: 560, idealHeight: 680)
         #endif
+    }
+
+    private var presetPicker: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: ChromaSpacing.l) {
+                heroHeader
+                    .frame(maxWidth: 680, alignment: .leading)
+
+                FoldAwareCardGrid(
+                    baseSpacing: ChromaSpacing.s,
+                    rowSpacing: ChromaSpacing.s,
+                    minTwoColumnWidth: 560,
+                    uniformRowHeights: false
+                ) {
+                    ForEach(ProfilePreset.all) { preset in
+                        presetCard(preset)
+                    }
+                }
+            }
+            .padding(ChromaSpacing.m)
+            .padding(.bottom, ChromaSpacing.s)
+            .frame(maxWidth: 960)
+            .frame(maxWidth: .infinity)
+        }
+        .chromaCanvasBackground()
+        .chromaInlineTitle()
+        .toolbar {
+            if isFirstLaunch {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Back") {
+                        selectedPresetIDs = ["editors-pick"]
+                        browsingPresets = false
+                    }
+                }
+            } else {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
+        }
+        .chromaSafeAreaBar(edge: .bottom) {
+            bottomActionBar
+        }
     }
 
     private var heroHeader: some View {
@@ -88,11 +147,11 @@ struct ProfileOnboardingView: View {
             }
             .shadow(color: accent.color.opacity(0.28), radius: 10, y: 4)
 
-            Text(isFirstLaunch ? "Welcome to ChromaRSS" : "Preset Reading Profiles")
+            Text("Preset Reading Profiles")
                 .font(.largeTitle.bold())
                 .fontDesign(.serif)
 
-            Text("Pick one or more curated profiles to start with. Each profile keeps its own feeds, folders, and bookmarks — Chrome extensions stay shared across all of them.")
+            Text("Choose one or more profiles. Each has its own feeds, folders and bookmarks.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -270,7 +329,7 @@ struct ProfileOnboardingView: View {
 
             if isFirstLaunch {
                 Button {
-                    skipOnboarding()
+                    finish()
                 } label: {
                     Text("Skip & Start Blank")
                         .font(.subheadline.weight(.medium))
@@ -299,14 +358,13 @@ struct ProfileOnboardingView: View {
             chosen,
             preferExtensionBrowser: settings.defaultOpenInExtensionBrowser
         )
-        settings.hasSeededStarterFeeds = true
-        settings.hasCompletedOnboarding = true
-        onComplete()
-        isApplying = false
-        dismiss()
+        finish()
     }
 
-    private func skipOnboarding() {
+    private func finish() {
+        if isFirstLaunch {
+            settings.showPlugins = includePlugins
+        }
         settings.hasSeededStarterFeeds = true
         settings.hasCompletedOnboarding = true
         onComplete()

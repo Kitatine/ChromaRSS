@@ -51,8 +51,36 @@ struct AddBookmarkSheet: View {
     @State private var errorMessage: String?
     @State private var fetchedContentHTML: String?
     @State private var hasLoadedInitialState = false
+    @FocusState private var focusedField: PracticeField?
 
-    private static let starterTagSuggestions = ["Read Later", "Tech", "AI", "Design", "Swift"]
+    private enum PracticeField { case snippet, tagInput, note }
+
+    @Environment(\.isGuidePractice) private var practicing
+
+    private var practiceCue: GuideCue? {
+        guard practicing else { return nil }
+        if !canSave {
+            return GuideCue(message: "Enter the quote you want to keep", symbol: "text.cursor", shade: 0.18)
+        }
+        if focusedField == .tagInput || focusedField == .note {
+            return nil
+        }
+        if tags.isEmpty {
+            return GuideCue(
+                message: "Pick a tag, or type your own",
+                symbol: "tag",
+                shade: 0.35,
+                prefersAbove: false,
+                alternative: existingBookmark == nil ? "Save without a tag" : "Update now",
+                perform: saveBookmark
+            )
+        }
+        return GuideCue(
+            message: existingBookmark != nil ? "Tap Update to save changes" : "Tap Save to keep this snippet",
+            shade: 0.18,
+            prefersAbove: false
+        )
+    }
 
     private var sheetTitle: String {
         if existingBookmark != nil {
@@ -87,7 +115,7 @@ struct AddBookmarkSheet: View {
             .compactMap { canonicalByLower[$0.key] }
 
         var seenLower = Set(ordered.map { $0.lowercased() })
-        for starter in Self.starterTagSuggestions {
+        for starter in QuickBookmarkHelper.starterTagSuggestions {
             if seenLower.insert(starter.lowercased()).inserted {
                 ordered.append(starter)
             }
@@ -96,45 +124,60 @@ struct AddBookmarkSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: ChromaSpacing.m) {
-                    urlAndTitleCard
-                    snippetCard
-                    tagsCard
-                    noteCard
+        Group {
+            if practicing {
+                // Keep Cancel / Save in the same SwiftUI hierarchy as guideSpotlight
+                // so UIKit navigation-bar toolbars cannot drop anchor preferences.
+                VStack(spacing: 0) {
+                    HStack {
+                        Button("Cancel") { dismiss() }
+                            .frame(minHeight: 44)
+                        Spacer()
+                        Text(sheetTitle)
+                            .font(.headline)
+                            .lineLimit(1)
+                        Spacer()
+                        Button(existingBookmark != nil ? "Update" : "Save") {
+                            saveBookmark()
+                        }
+                        .fontWeight(.semibold)
+                        .disabled(!canSave)
+                        .padding(.horizontal, 6)
+                        .frame(minHeight: 44)
+                        .guideFocus(practicing && canSave && !tags.isEmpty)
+                    }
+                    .padding(.horizontal, ChromaSpacing.m)
+                    .padding(.vertical, 6)
+                    .background(.regularMaterial)
+                    .overlay(alignment: .bottom) { Divider() }
 
-                    if let errorMessage {
-                        Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
-                            .font(.footnote)
-                            .foregroundStyle(ChromaPalette.coral)
-                            .padding(ChromaSpacing.s)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(ChromaPalette.coral.opacity(0.12), in: RoundedRectangle(cornerRadius: ChromaRadius.m))
-                    }
+                    sheetScrollContent
                 }
-                .padding(ChromaSpacing.m)
-                .frame(maxWidth: 640)
-                .frame(maxWidth: .infinity)
-            }
-            .chromaCanvasBackground()
-            .navigationTitle(sheetTitle)
-            .chromaInlineTitle()
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(existingBookmark != nil ? "Update" : "Save") {
-                        saveBookmark()
-                    }
-                    .fontWeight(.semibold)
-                    .disabled(!canSave)
+                .chromaCanvasBackground()
+                .guideSpotlight(practiceCue)
+            } else {
+                NavigationStack {
+                    sheetScrollContent
+                        .chromaCanvasBackground()
+                        .navigationTitle(sheetTitle)
+                        .chromaInlineTitle()
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Cancel") { dismiss() }
+                            }
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button(existingBookmark != nil ? "Update" : "Save") {
+                                    saveBookmark()
+                                }
+                                .fontWeight(.semibold)
+                                .disabled(!canSave)
+                            }
+                        }
                 }
             }
-            .onAppear {
-                populateInitialState()
-            }
+        }
+        .onAppear {
+            populateInitialState()
         }
         #if os(macOS)
         .frame(minWidth: 480, idealWidth: 520, minHeight: 540)
@@ -143,10 +186,38 @@ struct AddBookmarkSheet: View {
         #endif
     }
 
+    private var sheetScrollContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: ChromaSpacing.m) {
+                if practicing {
+                    Text(titleText).font(.headline)
+                } else {
+                    urlAndTitleCard
+                }
+                if !practicing || draft.isSnippetMode { snippetCard }
+                tagsCard
+                noteCard
+
+                if let errorMessage {
+                    Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(ChromaPalette.coral)
+                        .padding(ChromaSpacing.s)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(ChromaPalette.coral.opacity(0.12), in: RoundedRectangle(cornerRadius: ChromaRadius.m))
+                }
+            }
+            .padding(ChromaSpacing.m)
+            .frame(maxWidth: 640)
+            .frame(maxWidth: .infinity)
+        }
+    }
+
     private var canSave: Bool {
         let trimmedURL = urlText.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedTitle = titleText.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedSnippet = snippetText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if practicing && draft.isSnippetMode && trimmedSnippet.isEmpty { return false }
         return !trimmedURL.isEmpty || !trimmedTitle.isEmpty || (includeSnippet && !trimmedSnippet.isEmpty)
     }
 
@@ -263,6 +334,7 @@ struct AddBookmarkSheet: View {
                 Label("Include Highlighted Snippet", systemImage: "text.quote")
                     .font(.subheadline.weight(.semibold))
             }
+            .disabled(practicing)
 
             if includeSnippet {
                 HStack(alignment: .top, spacing: ChromaSpacing.s) {
@@ -273,6 +345,7 @@ struct AddBookmarkSheet: View {
                         .frame(minHeight: 88, maxHeight: 160)
                         .scrollContentBackground(.hidden)
                         .font(.subheadline)
+                        .focused($focusedField, equals: .snippet)
                 }
                 .padding(ChromaSpacing.s)
                 .background(theme.elevatedColor, in: RoundedRectangle(cornerRadius: ChromaRadius.m))
@@ -280,6 +353,7 @@ struct AddBookmarkSheet: View {
                     RoundedRectangle(cornerRadius: ChromaRadius.m)
                         .strokeBorder(accent.color.opacity(0.35), lineWidth: 1)
                 )
+                .guideFocus(practicing && !canSave)
 
                 HStack {
                     Text("Highlighted excerpt saved alongside the page link.")
@@ -342,6 +416,7 @@ struct AddBookmarkSheet: View {
             HStack(spacing: ChromaSpacing.xs) {
                 TextField("New tag", text: $newTagInput, prompt: Text("Add tags (comma-separated, e.g. AI, Swift)"))
                     .textFieldStyle(.plain)
+                    .focused($focusedField, equals: .tagInput)
                     .onSubmit { commitTagInput() }
                 Button("Add") {
                     commitTagInput()
@@ -366,7 +441,7 @@ struct AddBookmarkSheet: View {
                         .foregroundStyle(.secondary)
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: ChromaSpacing.xs) {
-                            ForEach(suggestedTags, id: \.self) { suggestion in
+                            ForEach(Array(suggestedTags.enumerated()), id: \.element) { index, suggestion in
                                 let isSelected = containsTag(suggestion)
                                 Button {
                                     toggleTag(suggestion)
@@ -390,8 +465,11 @@ struct AddBookmarkSheet: View {
                                     )
                                 }
                                 .buttonStyle(.plain)
+                                .guideFocus(practicing && canSave && tags.isEmpty && index == 0)
                             }
                         }
+                        .padding(.vertical, practicing ? 4 : 0)
+                        .padding(.horizontal, practicing ? 2 : 0)
                     }
                 }
             }
@@ -407,6 +485,7 @@ struct AddBookmarkSheet: View {
             TextField("Note", text: $noteText, prompt: Text("Why you saved this or quick takeaway…"), axis: .vertical)
                 .lineLimit(2...5)
                 .textFieldStyle(.plain)
+                .focused($focusedField, equals: .note)
                 .padding(ChromaSpacing.s)
                 .background(theme.elevatedColor, in: RoundedRectangle(cornerRadius: ChromaRadius.m))
                 .overlay(
@@ -640,7 +719,9 @@ struct AddBookmarkSheet: View {
             )
         }
 
-        if let linkedArticle = draft.linkedArticle {
+        // Only an entire-page bookmark should light up the article's bookmark button.
+        // Saving an excerpt must also leave an existing page bookmark alone.
+        if let linkedArticle = draft.linkedArticle, !savedItem.isSnippet {
             linkedArticle.isStarred = true
         }
 

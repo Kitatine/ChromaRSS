@@ -16,11 +16,12 @@ struct RootTabView: View {
 
     @State private var navState = WorkspaceNavigationState(initialSelection: RootTabView.initialStreamSelection())
     @State private var isDrawerOpen: Bool = CommandLine.arguments.contains("--sim-open-drawer")
+    private enum StreamDestination: Hashable { case library, plugins }
+    @State private var destination: StreamDestination?
     @State private var hasAppliedLaunchTab = false
 
     var body: some View {
         @Bindable var m = manager
-        @Bindable var p = profileManager
         Group {
             #if os(macOS)
             InoreaderWorkspaceView(profileID: profileManager.activeProfileID, navState: navState)
@@ -46,16 +47,31 @@ struct RootTabView: View {
             if CommandLine.arguments.contains("--sim-open-bookmarks") {
                 profileManager.activeTab = "bookmarks"
                 navState.syncFromCompactTab("bookmarks")
-            } else if sizeClass == .regular {
+            } else if profileManager.activeTab == "library" {
+                destination = .library
+                profileManager.activeTab = "stream"
+            } else {
                 navState.syncFromCompactTab(profileManager.activeTab)
             }
         }
         .onChange(of: profileManager.activeTab) { _, newTab in
-            navState.syncFromCompactTab(newTab)
+            // Settings has its own compact stack. Keep the underlying feed or bookmarks intact.
+            if sizeClass == .regular || newTab == "bookmarks" || newTab == "plugins" {
+                navState.syncFromCompactTab(newTab)
+            } else if newTab == "stream" && navState.sidebarSelection == .settings {
+                navState.sidebarSelection = navState.lastStreamSelection
+            }
         }
         .onChange(of: navState.sidebarSelection) { _, newSelection in
             if WorkspaceNavigationState.isStreamItem(newSelection) {
                 navState.lastStreamSelection = newSelection
+            }
+        }
+        .onChange(of: settings.showPlugins) { _, visible in
+            guard !visible else { return }
+            if destination == .plugins { destination = nil }
+            if navState.sidebarSelection == .extensions {
+                navState.sidebarSelection = navState.lastStreamSelection
             }
         }
         .onChange(of: profileManager.activeProfileID) { _, _ in
@@ -73,7 +89,12 @@ struct RootTabView: View {
         .onChange(of: sizeClass) { _, newSizeClass in
             if newSizeClass == .regular {
                 isDrawerOpen = false
-                navState.syncFromCompactTab(profileManager.activeTab)
+                if destination == .plugins {
+                    navState.sidebarSelection = .extensions
+                    destination = nil
+                } else if profileManager.activeTab == "settings" {
+                    navState.sidebarSelection = .settings
+                }
             } else {
                 navState.syncToCompactTab(for: navState.sidebarSelection, profileManager: profileManager)
             }
@@ -118,7 +139,11 @@ struct RootTabView: View {
                         streamSelection: $navState.sidebarSelection,
                         isDrawerOpen: $isDrawerOpen,
                         onSelectTab: { tab in
-                            profileManager.activeTab = tab
+                            switch tab {
+                            case "library": destination = .library
+                            case "plugins": destination = .plugins
+                            default: profileManager.activeTab = tab
+                            }
                         },
                         onClose: closeDrawer
                     )
@@ -129,8 +154,11 @@ struct RootTabView: View {
     }
 
     private var compactTabs: some View {
-        @Bindable var p = profileManager
-        return TabView(selection: $p.activeTab) {
+        let selection = Binding<String>(
+            get: { profileManager.activeTab == "settings" ? "settings" : "stream" },
+            set: { profileManager.activeTab = $0 }
+        )
+        return TabView(selection: selection) {
             Tab("Stream", systemImage: "newspaper.fill", value: "stream") {
                 NavigationStack {
                     streamDestinationView
@@ -139,64 +167,18 @@ struct RootTabView: View {
                             // Placed inside NavigationStack's root view so pushing a reader detail
                             // view covers and removes this swipe zone from hit-testing.
                             if !isDrawerOpen {
-                                #if os(iOS)
-                                Color.clear
-                                    .frame(width: 36)
-                                    .frame(maxHeight: .infinity)
-                                    .contentShape(Rectangle())
-                                    .gesture(
-                                        HorizontalPanGesture(
-                                            direction: .rightward,
-                                            horizontalBias: 1.25,
-                                            onChanged: { dx, _ in
-                                                guard !isDrawerOpen, dx > 36 else { return }
-                                                openDrawer()
-                                            },
-                                            onEnded: { dx, _, vx in
-                                                guard !isDrawerOpen else { return }
-                                                if dx > 28 || (dx > 12 && vx > 320) {
-                                                    openDrawer()
-                                                }
-                                            },
-                                            onCancelled: {}
-                                        )
-                                    )
-                                #else
-                                Color.clear
-                                    .frame(width: 36)
-                                    .frame(maxHeight: .infinity)
-                                    .contentShape(Rectangle())
-                                    .simultaneousGesture(
-                                        DragGesture(minimumDistance: 18, coordinateSpace: .local)
-                                            .onEnded { value in
-                                                let dx = value.translation.width
-                                                let dy = value.translation.height
-                                                if dx > 40 && abs(dx) > abs(dy) * 1.8 && abs(dy) < 36 {
-                                                    openDrawer()
-                                                }
-                                            }
-                                    )
-                                #endif
+                                DrawerOpenGestureZone(openDrawer: openDrawer)
+                            }
+                        }
+                        .navigationDestination(item: $destination) { route in
+                            switch route {
+                            case .library:
+                                FeedsListView(profileID: profileManager.activeProfileID, embedsNavigationStack: false)
+                            case .plugins:
+                                ExtensionManagerView(embedsNavigationStack: false)
                             }
                         }
                 }
-            }
-            Tab("Bookmarks", systemImage: "bookmark.fill", value: "bookmarks") {
-                NavigationStack {
-                    BookmarksView(
-                        profileID: profileManager.activeProfileID,
-                        pushedBookmark: $navState.activeBookmark,
-                        onOpenDrawer: openDrawer
-                    )
-                    .id(profileManager.activeProfileID)
-                }
-            }
-            Tab("Library", systemImage: "square.grid.2x2.fill", value: "library") {
-                FeedsListView(profileID: profileManager.activeProfileID)
-                    .id(profileManager.activeProfileID)
-            }
-            Tab("Plugins", systemImage: "puzzlepiece.extension.fill", value: "plugins") {
-                ExtensionManagerView()
             }
             Tab("Settings", systemImage: "gearshape.fill", value: "settings") {
                 SettingsView()
@@ -228,6 +210,13 @@ struct RootTabView: View {
             )
         case .saved:
             BookmarksView(profileID: pid, pushedBookmark: $navState.activeBookmark, onOpenDrawer: openDrawer)
+        case .extensions:
+            ExtensionManagerView(embedsNavigationStack: false)
+                .toolbar {
+                    ToolbarItem(placement: .chromaLeading) {
+                        Button("Sidebar", systemImage: "line.3.horizontal", action: openDrawer)
+                    }
+                }
         case .folder(let folderName):
             ArticleListView(
                 scope: .folder(folderName),
@@ -270,6 +259,7 @@ struct RootTabView: View {
     }
 
     private func openDrawer() {
+        guard !isDrawerOpen else { return }
         withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
             isDrawerOpen = true
         }
@@ -299,8 +289,53 @@ final class DrawerGestureGate {
     var hasExpandedActions: Bool = false
 }
 
+/// Shared by the stream root and its guided practice. Reader detail keeps swipe-back.
+struct DrawerOpenGestureZone: View {
+    let openDrawer: () -> Void
+
+    var body: some View {
+        #if os(iOS)
+        Color.clear
+            .frame(width: 36)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(
+                HorizontalPanGesture(
+                    direction: .rightward,
+                    horizontalBias: 1.25,
+                    onChanged: { dx, _ in
+                        guard dx > 36 else { return }
+                        openDrawer()
+                    },
+                    onEnded: { dx, _, vx in
+                        if dx > 28 || (dx > 12 && vx > 320) {
+                            openDrawer()
+                        }
+                    },
+                    onCancelled: {}
+                )
+            )
+        #else
+        Color.clear
+            .frame(width: 36)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 18, coordinateSpace: .local)
+                    .onEnded { value in
+                        let dx = value.translation.width
+                        let dy = value.translation.height
+                        if dx > 40 && abs(dx) > abs(dy) * 1.8 && abs(dy) < 36 {
+                            openDrawer()
+                        }
+                    }
+            )
+        #endif
+    }
+}
+
 /// Isolates active drag translation state so swiping the drawer does not re-render the main tab hierarchy.
-private struct DrawerOverlayHost: View {
+struct DrawerOverlayHost: View {
     let drawerWidth: CGFloat
     @Binding var streamSelection: WorkspaceSidebarItem
     @Binding var isDrawerOpen: Bool
