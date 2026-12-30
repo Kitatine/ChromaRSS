@@ -96,6 +96,20 @@ struct RootTabView: View {
                     Color.black.opacity(0.45)
                         .ignoresSafeArea()
                         .onTapGesture { closeDrawer() }
+                        #if os(iOS)
+                        .gesture(
+                            HorizontalPanGesture(
+                                direction: .leftward,
+                                onChanged: { _, _ in },
+                                onEnded: { dx, _, vx in
+                                    if dx < -30 || vx < -300 {
+                                        closeDrawer()
+                                    }
+                                },
+                                onCancelled: {}
+                            )
+                        )
+                        #endif
                         .transition(.opacity)
                         .zIndex(1)
 
@@ -125,8 +139,31 @@ struct RootTabView: View {
                             // Placed inside NavigationStack's root view so pushing a reader detail
                             // view covers and removes this swipe zone from hit-testing.
                             if !isDrawerOpen {
+                                #if os(iOS)
                                 Color.clear
-                                    .frame(width: 14)
+                                    .frame(width: 36)
+                                    .frame(maxHeight: .infinity)
+                                    .contentShape(Rectangle())
+                                    .gesture(
+                                        HorizontalPanGesture(
+                                            direction: .rightward,
+                                            horizontalBias: 1.25,
+                                            onChanged: { dx, _ in
+                                                guard !isDrawerOpen, dx > 36 else { return }
+                                                openDrawer()
+                                            },
+                                            onEnded: { dx, _, vx in
+                                                guard !isDrawerOpen else { return }
+                                                if dx > 28 || (dx > 12 && vx > 320) {
+                                                    openDrawer()
+                                                }
+                                            },
+                                            onCancelled: {}
+                                        )
+                                    )
+                                #else
+                                Color.clear
+                                    .frame(width: 36)
                                     .frame(maxHeight: .infinity)
                                     .contentShape(Rectangle())
                                     .simultaneousGesture(
@@ -139,6 +176,7 @@ struct RootTabView: View {
                                                 }
                                             }
                                     )
+                                #endif
                             }
                         }
                 }
@@ -272,7 +310,6 @@ private struct DrawerOverlayHost: View {
     @Environment(ProfileManager.self) private var profileManager
     @State private var dragOffset: CGFloat = 0
     @State private var gestureGate = DrawerGestureGate()
-    @State private var blockDrawerDrag = false
 
     var body: some View {
         InoreaderDrawerView(
@@ -285,36 +322,45 @@ private struct DrawerOverlayHost: View {
         .id(profileManager.activeProfileID)
         .frame(width: drawerWidth)
         .offset(x: min(0, dragOffset))
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 28, coordinateSpace: .local)
-                .onChanged { value in
-                    if gestureGate.isRowSwipeActive || gestureGate.hasExpandedActions {
-                        blockDrawerDrag = true
+        #if os(iOS)
+        .gesture(
+            HorizontalPanGesture(
+                direction: .leftward,
+                allowSimultaneous: true,
+                shouldBegin: {
+                    !gestureGate.isRowSwipeActive && !gestureGate.hasExpandedActions
+                },
+                onChanged: { dx, _ in
+                    guard !gestureGate.isRowSwipeActive && !gestureGate.hasExpandedActions else {
                         dragOffset = 0
                         return
                     }
-                    guard !blockDrawerDrag else { return }
-                    let dx = value.translation.width
-                    let dy = value.translation.height
-                    guard dx < 0, abs(dx) > abs(dy) * 1.4 else { return }
-                    dragOffset = dx
-                }
-                .onEnded { value in
-                    defer { blockDrawerDrag = false }
-                    if blockDrawerDrag || gestureGate.isRowSwipeActive || gestureGate.hasExpandedActions {
-                        dragOffset = 0
+                    dragOffset = min(0, dx)
+                },
+                onEnded: { dx, _, vx in
+                    guard !gestureGate.isRowSwipeActive && !gestureGate.hasExpandedActions else {
+                        withAnimation(.interactiveSpring(response: 0.25, dampingFraction: 0.88)) {
+                            dragOffset = 0
+                        }
                         return
                     }
-                    if value.translation.width < -90 {
+                    if dx < -90 || (dx < -40 && vx < -450) {
                         dragOffset = 0
                         onClose()
                     } else {
-                        withAnimation(.spring(response: 0.25, dampingFraction: 0.88)) {
+                        withAnimation(.interactiveSpring(response: 0.25, dampingFraction: 0.88)) {
                             dragOffset = 0
                         }
                     }
+                },
+                onCancelled: {
+                    withAnimation(.interactiveSpring(response: 0.25, dampingFraction: 0.88)) {
+                        dragOffset = 0
+                    }
                 }
+            )
         )
+        #endif
         .transition(.move(edge: .leading))
     }
 }

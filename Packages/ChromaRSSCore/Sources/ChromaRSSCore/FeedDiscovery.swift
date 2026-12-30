@@ -31,14 +31,13 @@ public enum FeedDiscovery {
     public static let defaultSession: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.waitsForConnectivity = false
-        config.timeoutIntervalForRequest = 18
-        config.timeoutIntervalForResource = 30
+        config.timeoutIntervalForRequest = 10
+        config.timeoutIntervalForResource = 15
         return URLSession(configuration: config)
     }()
 
     private static let transientTransportErrorCodes: Set<URLError.Code> = [
         .networkConnectionLost,
-        .timedOut,
         .cannotConnectToHost,
         .secureConnectionFailed,
         .notConnectedToInternet
@@ -312,8 +311,8 @@ public enum FeedDiscovery {
             if session === URLSession.shared || session === FeedDiscovery.defaultSession {
                 let config = URLSessionConfiguration.ephemeral
                 config.waitsForConnectivity = false
-                config.timeoutIntervalForRequest = 18
-                config.timeoutIntervalForResource = 30
+                config.timeoutIntervalForRequest = 10
+                config.timeoutIntervalForResource = 15
                 let fallbackSession = URLSession(configuration: config)
                 defer { fallbackSession.finishTasksAndInvalidate() }
                 return try await performFetch(url: url, userAgent: userAgent, extraHeaders: extraHeaders, session: fallbackSession)
@@ -329,7 +328,7 @@ public enum FeedDiscovery {
         session: URLSession
     ) async throws -> (Data, URLResponse) {
         var req = URLRequest(url: url)
-        req.timeoutInterval = 18
+        req.timeoutInterval = 10
         req.assumesHTTP3Capable = false
         req.cachePolicy = .reloadIgnoringLocalCacheData
         req.setValue(userAgent, forHTTPHeaderField: "User-Agent")

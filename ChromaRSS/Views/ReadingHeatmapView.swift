@@ -107,6 +107,7 @@ struct ReadingHeatmapCompactCard: View {
                             }
                         }
                         .frame(height: 7 * cellSize + 6 * spacing)
+                        .drawingGroup()
                     }
                     .onAppear {
                         if let lastID = summary.columns.last?.id {

@@ -197,7 +197,7 @@ struct ArticleListView: View {
                 sortDate: article.sortDate,
                 isRead: article.isRead,
                 isStarred: article.isStarred,
-                contentLength: max(article.contentHTML?.count ?? 0, article.summary?.count ?? 0),
+                contentLength: max(article.contentHTML?.utf8.count ?? 0, article.summary?.utf8.count ?? 0),
                 commentsURL: article.commentsURL
             )
         }
