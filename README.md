@@ -25,11 +25,11 @@
 <table>
   <tr>
     <th align="center">Product Tour (Stream → Reader → Bookmarks → Heatmap → MCP)</th>
-    <th align="center">Live Chrome Extension (Inline Bilingual ZH ⇄ EN)</th>
+    <th align="center">Live Chrome Extensions (Immersive Translate · JA ⇄ ZH/EN)</th>
   </tr>
   <tr>
-    <td align="center"><img src="https://raw.githubusercontent.com/Kitatine/ChromaRSS/docs/pr-screenshots/readme-tour.gif" width="290" alt="ChromaRSS Tour GIF" /></td>
-    <td align="center"><img src="https://raw.githubusercontent.com/Kitatine/ChromaRSS/docs/pr-screenshots/readme-bilingual-demo.gif" width="290" alt="ChromaRSS Bilingual Extension GIF" /></td>
+    <td align="center"><img src="https://raw.githubusercontent.com/Kitatine/ChromaRSS/docs/pr-screenshots/readme-tour.gif?v=2" width="290" alt="ChromaRSS Tour GIF" /></td>
+    <td align="center"><img src="https://raw.githubusercontent.com/Kitatine/ChromaRSS/docs/pr-screenshots/readme-bilingual-demo.gif?v=2" width="290" alt="ChromaRSS Bilingual Extension GIF" /></td>
   </tr>
 </table>
 
