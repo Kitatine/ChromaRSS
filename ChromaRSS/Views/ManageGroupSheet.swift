@@ -3,11 +3,13 @@ import SwiftData
 
 enum ManageGroupTarget: Identifiable, Hashable {
     case createNew
+    case createNewForFeed(String)
     case editGroup(String)
 
     var id: String {
         switch self {
         case .createNew: "createNew"
+        case .createNewForFeed(let url): "createNew:\(url)"
         case .editGroup(let name): "edit:\(name)"
         }
     }
@@ -49,6 +51,10 @@ struct ManageGroupSheet: View {
         return nil
     }
 
+    private var canSave: Bool {
+        !trimmedGroupName.isEmpty && (isEditingExistingGroup != nil || !selectedFeedURLs.isEmpty)
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -71,7 +77,7 @@ struct ManageGroupSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { saveGroup() }
                         .fontWeight(.semibold)
-                        .disabled(trimmedGroupName.isEmpty)
+                        .disabled(!canSave)
                 }
             }
             .onAppear {
@@ -81,6 +87,10 @@ struct ManageGroupSheet: View {
                 case .createNew:
                     groupName = ""
                     selectedFeedURLs = []
+                    isNameFocused = true
+                case .createNewForFeed(let feedURL):
+                    groupName = ""
+                    selectedFeedURLs = [feedURL]
                     isNameFocused = true
                 case .editGroup(let existing):
                     groupName = existing == FeedGrouping.ungroupedName ? "" : existing
@@ -113,6 +123,11 @@ struct ManageGroupSheet: View {
                 TextField("Group name", text: $groupName, prompt: Text("e.g. Group 1, Tech, AI News"))
                     .textFieldStyle(.plain)
                     .focused($isNameFocused)
+                    .onSubmit {
+                        if canSave {
+                            saveGroup()
+                        }
+                    }
             }
             .padding(.horizontal, ChromaSpacing.s)
             .padding(.vertical, 10)
@@ -153,6 +168,11 @@ struct ManageGroupSheet: View {
                     Text("\(selectedFeedURLs.count) selected")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    if isEditingExistingGroup == nil && selectedFeedURLs.isEmpty {
+                        Text("Select at least one feed to create a new group.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 Spacer()
                 Button("Select All") {

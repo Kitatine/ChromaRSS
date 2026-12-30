@@ -7,6 +7,8 @@ struct InoreaderDrawerView: View {
     @Binding var selection: WorkspaceSidebarItem
     @Binding var isPresented: Bool
     var onSelectTab: (String) -> Void
+    var isRowSwipeActive: Binding<Bool> = .constant(false)
+    var hasExpandedActions: Binding<Bool> = .constant(false)
 
     @Environment(\.modelContext) private var modelContext
     @Environment(\.chromaTheme) private var theme
@@ -26,6 +28,7 @@ struct InoreaderDrawerView: View {
     @State private var expandedActionFeedURL: String?
     @State private var draggingFeedURL: String?
     @State private var dragFeedOffset: CGFloat = 0
+    @State private var suppressRowTapUntil: Date = .distantPast
 
     @State private var showAddFeed = false
     @State private var manageGroupTarget: ManageGroupTarget?
@@ -230,6 +233,10 @@ struct InoreaderDrawerView: View {
                     expandedActionFeedURL = match.feedURL
                 }
             }
+            hasExpandedActions.wrappedValue = (expandedActionFeedURL != nil)
+        }
+        .onChange(of: expandedActionFeedURL) { _, newValue in
+            hasExpandedActions.wrappedValue = (newValue != nil)
         }
     }
 
@@ -652,6 +659,13 @@ struct InoreaderDrawerView: View {
                         }
 
                         Button {
+                            guard draggingFeedURL == nil, Date() >= suppressRowTapUntil else { return }
+                            if isActionsOpen {
+                                withAnimation(.snappy(duration: 0.2)) {
+                                    expandedActionFeedURL = nil
+                                }
+                                return
+                            }
                             selectAndClose(.feed(feed.feedURL))
                         } label: {
                             HStack(spacing: ChromaSpacing.s) {
@@ -712,28 +726,33 @@ struct InoreaderDrawerView: View {
             }
             .contentShape(Rectangle())
             .simultaneousGesture(
-                DragGesture(minimumDistance: 16, coordinateSpace: .local)
+                DragGesture(minimumDistance: 10, coordinateSpace: .local)
                     .onChanged { value in
                         let dx = value.translation.width
                         let dy = value.translation.height
-                        guard abs(dx) > abs(dy) * 1.4 else { return }
-                        if dx > 0 {
-                            draggingFeedURL = rowKey
-                            dragFeedOffset = min(56, dx * 0.65)
-                        }
+                        guard abs(dx) > abs(dy) * 1.3 else { return }
+                        isRowSwipeActive.wrappedValue = true
+                        suppressRowTapUntil = Date().addingTimeInterval(0.45)
+                        draggingFeedURL = rowKey
+                        dragFeedOffset = dx > 0 ? min(56, dx * 0.65) : max(-56, dx * 0.65)
                     }
                     .onEnded { value in
                         let dx = value.translation.width
                         let dy = value.translation.height
-                        let isHorizontal = abs(dx) > abs(dy) * 1.4
+                        let isHorizontal = abs(dx) > abs(dy) * 1.3
                         withAnimation(.snappy(duration: 0.24)) {
-                            if isHorizontal && dx > 38 {
-                                expandedActionFeedURL = rowKey
-                            } else if isHorizontal && dx < -35 && expandedActionFeedURL == rowKey {
-                                expandedActionFeedURL = nil
+                            if isHorizontal && abs(dx) > 32 {
+                                suppressRowTapUntil = Date().addingTimeInterval(0.45)
+                                expandedActionFeedURL = (expandedActionFeedURL == rowKey) ? nil : rowKey
                             }
                             dragFeedOffset = 0
                             draggingFeedURL = nil
+                        }
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(120))
+                            if draggingFeedURL == nil {
+                                isRowSwipeActive.wrappedValue = false
+                            }
                         }
                     }
             )
