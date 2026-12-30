@@ -6,6 +6,7 @@ import AppKit
 #endif
 import WebKit
 import Observation
+import os
 
 @MainActor
 final class BrowserWindowAdapter: NSObject, WKWebExtensionWindow {
@@ -40,8 +41,12 @@ final class BrowserTabAdapter: NSObject, WKWebExtensionTab, WKNavigationDelegate
     private(set) var progress: Double = 0
     private(set) var canGoBack = false
     private(set) var canGoForward = false
+    private static let logger = Logger(subsystem: "com.kitawu.ChromaRSS", category: "ReaderWebView")
+
     private(set) var isExtensionPage: Bool
     private(set) var loadError: String?
+    private(set) var loadErrorRevision: Int = 0
+    private(set) var webProcessTerminatedCount: Int = 0
 
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
 
@@ -52,7 +57,15 @@ final class BrowserTabAdapter: NSObject, WKWebExtensionTab, WKNavigationDelegate
         self.webView = BrowserTabAdapter.makeWebView(session: session, forExtensionURL: initialURL)
         super.init()
         attach(webView)
-        if let initialURL { webView.load(URLRequest(url: initialURL)) }
+        if let initialURL {
+            let request: URLRequest
+            if initialURL.host == "127.0.0.1" {
+                request = URLRequest(url: initialURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 10)
+            } else {
+                request = URLRequest(url: initialURL)
+            }
+            webView.load(request)
+        }
     }
 
     init(session: BrowserSession, popupConfiguration: WKWebViewConfiguration) {
@@ -133,6 +146,12 @@ final class BrowserTabAdapter: NSObject, WKWebExtensionTab, WKNavigationDelegate
         webView.load(request)
     }
 
+    func loadHTMLString(_ html: String, baseURL: URL?) {
+        loadError = nil
+        session?.selectedText = ""
+        webView.loadHTMLString(html, baseURL: baseURL)
+    }
+
     func stopOrReload() {
         if webView.isLoading { webView.stopLoading() } else { webView.reload() }
     }
@@ -169,13 +188,26 @@ final class BrowserTabAdapter: NSObject, WKWebExtensionTab, WKNavigationDelegate
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
         let nsError = error as NSError
         guard !(nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled) else { return }
+        let targetURL = webView.url?.absoluteString ?? "(unknown)"
+        Self.logger.error("didFailProvisionalNavigation url=\(targetURL, privacy: .public) domain=\(nsError.domain, privacy: .public) code=\(nsError.code) error=\(error.localizedDescription, privacy: .public)")
         loadError = error.localizedDescription
+        loadErrorRevision &+= 1
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
         let nsError = error as NSError
         guard !(nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled) else { return }
+        let targetURL = webView.url?.absoluteString ?? "(unknown)"
+        Self.logger.error("didFail url=\(targetURL, privacy: .public) domain=\(nsError.domain, privacy: .public) code=\(nsError.code) error=\(error.localizedDescription, privacy: .public)")
         loadError = error.localizedDescription
+        loadErrorRevision &+= 1
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        webProcessTerminatedCount &+= 1
+        if webView.url != nil {
+            webView.reload()
+        }
     }
 
     // MARK: WKUIDelegate
@@ -320,6 +352,11 @@ final class BrowserSession {
         } else {
             openTab(url: url, activate: true)
         }
+    }
+
+    func loadHTMLString(_ html: String, baseURL: URL?) {
+        let targetTab = activeTab ?? openTab(url: nil, activate: true)
+        targetTab.loadHTMLString(html, baseURL: baseURL)
     }
 
     @discardableResult
