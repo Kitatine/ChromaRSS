@@ -552,6 +552,7 @@ struct BookmarksView: View {
         guard !hasAppliedLaunchArgs else { return }
         hasAppliedLaunchArgs = true
 
+        var candidateBookmarks = bookmarks
         if CommandLine.arguments.contains("--sim-seed-bookmarks"), bookmarks.isEmpty {
             let now = Date()
             let demoItems = [
@@ -595,6 +596,7 @@ struct BookmarksView: View {
                 modelContext.insert(demo)
             }
             try? modelContext.save()
+            candidateBookmarks = demoItems
         }
 
         if let tag = AppSettings.launchValue("--sim-bookmark-tag") {
@@ -603,6 +605,13 @@ struct BookmarksView: View {
 
         if CommandLine.arguments.contains("--sim-open-add-bookmark") {
             showAddSheet = true
+        }
+
+        if let query = AppSettings.launchValue("--sim-open-bookmark"),
+           let match = candidateBookmarks.first(where: {
+               $0.title.localizedCaseInsensitiveContains(query) || $0.url.localizedCaseInsensitiveContains(query)
+           }) {
+            openBookmark(match)
         }
     }
 }

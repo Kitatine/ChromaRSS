@@ -31,7 +31,8 @@ final class LocalReaderServer {
                 state.pages.removeValue(forKey: oldest)
             }
         }
-        guard let url = URL(string: "http://127.0.0.1:\(port)/reader/\(safeSlug)") else {
+        guard let rev = UUID().uuidString.split(separator: "-").first.map(String.init),
+              let url = URL(string: "http://127.0.0.1:\(port)/reader/\(safeSlug)?v=\(rev)") else {
             throw URLError(.badURL)
         }
         return url
@@ -89,7 +90,12 @@ final class LocalReaderServer {
     nonisolated private static func handleConnection(_ conn: NWConnection, store: OSAllocatedUnfairLock<ReaderPageStore>) {
         conn.start(queue: .global(qos: .userInitiated))
         conn.receive(minimumIncompleteLength: 1, maximumLength: 16_384) { data, _, _, _ in
-            let req = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            guard let data, !data.isEmpty,
+                  let req = String(data: data, encoding: .utf8),
+                  !req.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                conn.cancel()
+                return
+            }
             let firstLine = req.split(separator: "\r\n").first ?? ""
             let rawTarget = firstLine.split(separator: " ").dropFirst().first.map(String.init) ?? "/"
             let cleanPath = rawTarget.split(separator: "?").first.map(String.init) ?? rawTarget
@@ -158,7 +164,8 @@ enum NativeReaderHTMLBuilder {
         fontScale: Double,
         titleOverride: String? = nil,
         authorOverride: String? = nil,
-        baseURLOverride: URL? = nil
+        baseURLOverride: URL? = nil,
+        isLoadingFullText: Bool = false
     ) -> String {
         buildHTML(
             title: titleOverride?.nilIfEmpty ?? bookmark.title,
@@ -173,7 +180,10 @@ enum NativeReaderHTMLBuilder {
             theme: theme,
             headlineDesign: headlineDesign,
             accent: accent,
-            fontScale: fontScale
+            fontScale: fontScale,
+            isBookmark: true,
+            isLoadingFullText: isLoadingFullText,
+            bookmarkURL: bookmark.resolvedURL
         )
     }
 
@@ -191,7 +201,10 @@ enum NativeReaderHTMLBuilder {
         theme: ReaderTheme,
         headlineDesign: HeadlineDesign,
         accent: AccentStyle,
-        fontScale: Double
+        fontScale: Double,
+        isBookmark: Bool = false,
+        isLoadingFullText: Bool = false,
+        bookmarkURL: URL? = nil
     ) -> String {
         let escapedTitle = escapeHTML(title)
         let escapedSource = escapeHTML(sourceTitle)
@@ -205,7 +218,13 @@ enum NativeReaderHTMLBuilder {
             return df.string(from: $0)
         }
 
-        let sanitizedBody = prepareBodyHTML(bodyHTML, fallbackSummary: summary)
+        let sanitizedBody = prepareBodyHTML(
+            bodyHTML,
+            fallbackSummary: summary,
+            isBookmark: isBookmark,
+            isLoadingFullText: isLoadingFullText,
+            bookmarkURL: bookmarkURL
+        )
         let baseTag: String
         if let baseURL {
             baseTag = #"<base href="\#(escapeHTML(baseURL.absoluteString))">"#
@@ -464,6 +483,15 @@ enum NativeReaderHTMLBuilder {
               height: auto;
               border-radius: 12px;
             }
+            .chroma-status {
+              background: var(--surface);
+              border: 1px solid var(--border);
+              border-radius: 12px;
+              padding: 14px 16px;
+              color: var(--muted);
+              font-size: calc(15px * var(--reader-scale));
+              line-height: 1.55;
+            }
           </style>
         </head>
         <body>
@@ -485,12 +513,54 @@ enum NativeReaderHTMLBuilder {
         """
     }
 
-    static func prepareBodyHTML(_ rawHTML: String, fallbackSummary: String?) -> String {
-        let candidate = rawHTML.nilIfEmpty ?? fallbackSummary?.nilIfEmpty ?? ""
-        guard !candidate.isEmpty else {
-            return "<p>No article body was included in the RSS feed. Tap <strong>Web</strong> in the top bar to load the original page.</p>"
+    static func prepareBodyHTML(
+        _ rawHTML: String,
+        fallbackSummary: String?,
+        isBookmark: Bool = false,
+        isLoadingFullText: Bool = false,
+        bookmarkURL: URL? = nil
+    ) -> String {
+        let primary = rawHTML.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !primary.isEmpty, let cleaned = cleanMarkupOrPlain(primary) {
+            return cleaned
         }
 
+        if let summary = fallbackSummary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
+            if isBookmark {
+                let statusBanner: String
+                if isLoadingFullText {
+                    let hostLabel = escapeHTML(bookmarkURL?.host ?? "the source site")
+                    statusBanner = "<p class=\"chroma-status\">Fetching full readable article from <strong>\(hostLabel)</strong>…</p>"
+                } else {
+                    statusBanner = "<p class=\"chroma-status\">Full article text could not be extracted automatically. Showing saved excerpt below — tap <strong>Web</strong> in the top bar for the original page.</p>"
+                }
+                if let cleanedSummary = cleanMarkupOrPlain(summary) {
+                    return statusBanner + "\n" + cleanedSummary
+                }
+            } else if let cleanedSummary = cleanMarkupOrPlain(summary) {
+                return cleanedSummary
+            }
+        }
+
+        if isBookmark {
+            if isLoadingFullText {
+                let hostLabel = escapeHTML(bookmarkURL?.host ?? "the source site")
+                return "<p class=\"chroma-status\">Fetching full readable article from <strong>\(hostLabel)</strong>…</p>"
+            }
+            return "<p class=\"chroma-status\">Could not extract a simplified reader view for this page. Tap <strong>Web</strong> in the top bar to open the original webpage.</p>"
+        }
+
+        return "<p>No article body was included in the RSS feed. Tap <strong>Web</strong> in the top bar to load the original page.</p>"
+    }
+
+    private static let lazyImgRegex = try? NSRegularExpression(
+        pattern: #"(?is)<img\b([^>]*?)\b(?:data-src|data-original|data-actualsrc)\s*=\s*("([^"]+)"|'([^']+)')([^>]*)>"#
+    )
+    private static let dataPlaceholderSrcRegex = try? NSRegularExpression(
+        pattern: #"(?is)\bsrc\s*=\s*("data:image/[^"]*"|'data:image/[^']*')"#
+    )
+
+    private static func cleanMarkupOrPlain(_ candidate: String) -> String? {
         let hasBlockMarkup: Bool
         if let firstTagRegex {
             let range = NSRange(location: 0, length: (candidate as NSString).length)
@@ -500,15 +570,23 @@ enum NativeReaderHTMLBuilder {
         }
 
         if hasBlockMarkup {
-            var cleaned = candidate
+            var cleaned = promoteLazyImages(in: candidate)
             cleaned = replace(cleaned, regex: scriptStyleRegex, with: "")
             cleaned = replace(cleaned, regex: emptySelfClosingRegex, with: "")
             cleaned = replace(cleaned, regex: eventAttrRegex, with: "")
             cleaned = replace(cleaned, regex: fixedDimAttrRegex, with: "")
-            return cleaned
+
+            let plainVisible = HTMLTextExtractor.plainText(from: cleaned, maxLength: 0).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !plainVisible.isEmpty || cleaned.localizedCaseInsensitiveContains("<img") {
+                return cleaned
+            }
+            return nil
         }
 
         let plain = HTMLTextExtractor.plainText(from: candidate, maxLength: 0, preserveParagraphs: true)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !plain.isEmpty else { return nil }
+
         let paragraphs = plain
             .components(separatedBy: "\n\n")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -517,6 +595,27 @@ enum NativeReaderHTMLBuilder {
             return "<p>\(escapeHTML(plain))</p>"
         }
         return paragraphs.map { "<p>\(escapeHTML($0))</p>" }.joined(separator: "\n")
+    }
+
+    private static func promoteLazyImages(in html: String) -> String {
+        guard let lazyImgRegex else { return html }
+        var output = replace(html, regex: dataPlaceholderSrcRegex, with: "")
+        let ns = output as NSString
+        let matches = lazyImgRegex.matches(in: output, range: NSRange(location: 0, length: ns.length))
+        for match in matches.reversed() {
+            let fullTag = ns.substring(with: match.range)
+            if fullTag.range(of: #"(?is)\bsrc\s*="#, options: .regularExpression) != nil {
+                continue
+            }
+            let srcRange = match.range(at: 3).location != NSNotFound ? match.range(at: 3) : match.range(at: 4)
+            guard srcRange.location != NSNotFound else { continue }
+            let resolvedSrc = ns.substring(with: srcRange)
+            let before = ns.substring(with: match.range(at: 1))
+            let after = ns.substring(with: match.range(at: 5))
+            let replacement = "<img\(before) src=\"\(resolvedSrc)\"\(after)>"
+            output = (output as NSString).replacingCharacters(in: match.range, with: replacement)
+        }
+        return output
     }
 
     static func cssHex(_ accent: AccentStyle) -> String {
@@ -566,7 +665,11 @@ enum ArticleContentFetcher {
         await fetchExtractedArticle(from: url)?.contentHTML
     }
 
-    static func fetchExtractedArticle(from url: URL, forceWebSession: Bool = false) async -> ExtractedWebArticle? {
+    static func fetchExtractedArticle(
+        from url: URL,
+        forceWebSession: Bool = false,
+        allowRenderedFallback: Bool = false
+    ) async -> ExtractedWebArticle? {
         let domainUsesSession = await SiteAuthSessionManager.shared.usesWebSession(for: url)
         let preferWebSession = forceWebSession || domainUsesSession
         if preferWebSession,
@@ -588,8 +691,10 @@ enum ArticleContentFetcher {
         }
 
         var urlSessionExtracted: ExtractedWebArticle?
+        var directHTTPStatus: Int?
         if let (data, resp) = try? await URLSession.shared.data(for: req) {
             let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? 200
+            directHTTPStatus = statusCode
             if (200..<300).contains(statusCode) {
                 let html = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? String(decoding: data, as: UTF8.self)
                 if !html.isEmpty {
@@ -598,13 +703,23 @@ enum ArticleContentFetcher {
             }
         }
 
+        let isPermanentNotFound = directHTTPStatus == 404 || directHTTPStatus == 410
         let plainLength = urlSessionExtracted.map {
             HTMLTextExtractor.plainText(from: $0.contentHTML, maxLength: 0).count
         } ?? 0
 
-        if !preferWebSession,
-           plainLength < 260,
-           await SiteAuthSessionManager.shared.hasStoredCookies(for: url),
+        let shouldUseWebFallback: Bool
+        if !preferWebSession && !isPermanentNotFound && plainLength < 260 {
+            if allowRenderedFallback {
+                shouldUseWebFallback = true
+            } else {
+                shouldUseWebFallback = await SiteAuthSessionManager.shared.hasStoredCookies(for: url)
+            }
+        } else {
+            shouldUseWebFallback = false
+        }
+
+        if shouldUseWebFallback,
            let rendered = await SiteAuthSessionManager.shared.fetchRenderedHTMLWithWebSession(from: url),
            let webSessionExtracted = await extractFromHTML(rendered.html, finalURL: rendered.finalURL, engineSuffix: "-auth") {
             return webSessionExtracted
