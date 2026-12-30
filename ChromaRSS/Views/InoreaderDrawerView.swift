@@ -740,6 +740,12 @@ struct InoreaderDrawerView: View {
                     Divider()
                 }
                 Button {
+                    markFolderAsRead(folder, feeds: folderFeeds)
+                } label: {
+                    Label("Mark Group as Read", systemImage: "checkmark.circle")
+                }
+                Divider()
+                Button {
                     manageGroupTarget = .editGroup(folder)
                 } label: {
                     Label("Edit Group Feeds…", systemImage: "slider.horizontal.3")
@@ -849,15 +855,14 @@ struct InoreaderDrawerView: View {
 
             HStack(spacing: 8) {
                 trayActionButton(
-                    title: "Copy URL",
-                    systemImage: "doc.on.doc",
-                    tint: ChromaPalette.teal
+                    title: "Mark Read",
+                    systemImage: "checkmark.circle.fill",
+                    tint: ChromaPalette.emerald
                 ) {
-                    ChromaClipboard.copy(feed.feedURL)
                     withAnimation(.snappy(duration: 0.2)) {
                         expandedActionFeedURL = nil
                     }
-                    showToast("Copied RSS URL")
+                    markFeedAsRead(feed)
                 }
 
                 if let shareURL = URL(string: feed.feedURL) {
@@ -963,6 +968,12 @@ struct InoreaderDrawerView: View {
         Divider()
 
         Button {
+            markFeedAsRead(feed)
+        } label: {
+            Label("Mark All as Read", systemImage: "checkmark.circle")
+        }
+
+        Button {
             Task { try? await sync.refresh(feed: feed, in: modelContext) }
         } label: {
             Label("Refresh Feed", systemImage: "arrow.clockwise")
@@ -1010,6 +1021,45 @@ struct InoreaderDrawerView: View {
             isPresented = false
         }
         action()
+    }
+
+    private func markFeedAsRead(_ feed: Feed) {
+        let pid = profileID
+        let url = feed.feedURL
+        let descriptor = FetchDescriptor<Article>(
+            predicate: #Predicate { $0.profileID == pid && $0.feedURL == url && !$0.isRead }
+        )
+        let unread = (try? modelContext.fetch(descriptor)) ?? []
+        guard !unread.isEmpty else {
+            showToast("Already caught up")
+            return
+        }
+        for article in unread {
+            article.isRead = true
+        }
+        try? modelContext.save()
+        refreshDrawerStats()
+        showToast("Marked \(unread.count) as read")
+    }
+
+    private func markFolderAsRead(_ folder: String, feeds folderFeeds: [Feed]) {
+        let pid = profileID
+        let feedURLs = Set(folderFeeds.map(\.feedURL))
+        guard !feedURLs.isEmpty else { return }
+        let descriptor = FetchDescriptor<Article>(
+            predicate: #Predicate { $0.profileID == pid && !$0.isRead }
+        )
+        let unread = ((try? modelContext.fetch(descriptor)) ?? []).filter { feedURLs.contains($0.feedURL) }
+        guard !unread.isEmpty else {
+            showToast("Already caught up")
+            return
+        }
+        for article in unread {
+            article.isRead = true
+        }
+        try? modelContext.save()
+        refreshDrawerStats()
+        showToast("Marked \(unread.count) as read")
     }
 
     private func performUnfollow(_ feed: Feed) {
