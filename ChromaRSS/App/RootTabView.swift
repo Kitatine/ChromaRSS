@@ -57,22 +57,6 @@ struct RootTabView: View {
             ZStack(alignment: .leading) {
                 compactTabs
 
-                // Narrow leading-edge swipe zone to open the sidebar without interfering with vertical scroll.
-                if !isDrawerOpen && profileManager.activeTab == "stream" {
-                    Color.clear
-                        .frame(width: 20)
-                        .frame(maxHeight: .infinity)
-                        .contentShape(Rectangle())
-                        .gesture(
-                            DragGesture(minimumDistance: 12, coordinateSpace: .local)
-                                .onEnded { value in
-                                    if value.translation.width > 36 && abs(value.translation.width) > abs(value.translation.height) {
-                                        openDrawer()
-                                    }
-                                }
-                        )
-                }
-
                 if isDrawerOpen {
                     Color.black.opacity(0.45)
                         .ignoresSafeArea()
@@ -102,6 +86,24 @@ struct RootTabView: View {
                 NavigationStack {
                     streamDestinationView
                         .id(streamSelection)
+                        .overlay(alignment: .leading) {
+                            // Placed inside NavigationStack's root view so pushing a reader detail
+                            // view covers and removes this swipe zone from hit-testing.
+                            if !isDrawerOpen {
+                                Color.clear
+                                    .frame(width: 20)
+                                    .frame(maxHeight: .infinity)
+                                    .contentShape(Rectangle())
+                                    .gesture(
+                                        DragGesture(minimumDistance: 12, coordinateSpace: .local)
+                                            .onEnded { value in
+                                                if value.translation.width > 36 && abs(value.translation.width) > abs(value.translation.height) {
+                                                    openDrawer()
+                                                }
+                                            }
+                                    )
+                            }
+                        }
                 }
             }
             Tab("Bookmarks", systemImage: "bookmark.fill", value: "bookmarks") {
