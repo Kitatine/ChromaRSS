@@ -1179,7 +1179,7 @@ private struct DrawerFeedRowView<MenuContent: View, TrayContent: View>: View {
         #if os(iOS)
         .gesture(
             HorizontalPanGesture(
-                requireLeftward: false,
+                direction: .any,
                 onChanged: { dx, _ in
                     gestureGate?.isRowSwipeActive = true
                     let clamped = max(-64.0, min(64.0, Double(dx) * 0.55))
@@ -1258,10 +1258,17 @@ struct FolderReorderDropDelegate: DropDelegate {
 }
 
 #if os(iOS)
+enum HorizontalPanDirection {
+    case any
+    case leftward
+    case rightward
+}
+
 /// Native UIPanGestureRecognizer wrapper that locks to horizontal pans only in `gestureRecognizerShouldBegin`,
 /// ensuring vertical `ScrollView` scrolling is never intercepted or stalled.
 struct HorizontalPanGesture: UIGestureRecognizerRepresentable {
-    var requireLeftward: Bool = false
+    var direction: HorizontalPanDirection = .any
+    var horizontalBias: CGFloat = 1.5
     var shouldBegin: (() -> Bool)? = nil
     var onChanged: (CGFloat, CGFloat) -> Void
     var onEnded: (CGFloat, CGFloat, CGFloat) -> Void
@@ -1282,10 +1289,15 @@ struct HorizontalPanGesture: UIGestureRecognizerRepresentable {
                 return false
             }
             let velocity = pan.velocity(in: pan.view)
-            if parent.requireLeftward && velocity.x >= 0 {
-                return false
+            switch parent.direction {
+            case .leftward:
+                if velocity.x >= 0 { return false }
+            case .rightward:
+                if velocity.x <= 0 { return false }
+            case .any:
+                break
             }
-            return abs(velocity.x) > abs(velocity.y) * 1.5 && abs(velocity.x) > 12
+            return abs(velocity.x) > abs(velocity.y) * parent.horizontalBias && abs(velocity.x) > 12
         }
     }
 

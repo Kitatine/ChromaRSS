@@ -125,8 +125,31 @@ struct RootTabView: View {
                             // Placed inside NavigationStack's root view so pushing a reader detail
                             // view covers and removes this swipe zone from hit-testing.
                             if !isDrawerOpen {
+                                #if os(iOS)
                                 Color.clear
-                                    .frame(width: 14)
+                                    .frame(width: 36)
+                                    .frame(maxHeight: .infinity)
+                                    .contentShape(Rectangle())
+                                    .gesture(
+                                        HorizontalPanGesture(
+                                            direction: .rightward,
+                                            horizontalBias: 1.25,
+                                            onChanged: { dx, _ in
+                                                guard !isDrawerOpen, dx > 36 else { return }
+                                                openDrawer()
+                                            },
+                                            onEnded: { dx, _, vx in
+                                                guard !isDrawerOpen else { return }
+                                                if dx > 28 || (dx > 12 && vx > 320) {
+                                                    openDrawer()
+                                                }
+                                            },
+                                            onCancelled: {}
+                                        )
+                                    )
+                                #else
+                                Color.clear
+                                    .frame(width: 36)
                                     .frame(maxHeight: .infinity)
                                     .contentShape(Rectangle())
                                     .simultaneousGesture(
@@ -139,6 +162,7 @@ struct RootTabView: View {
                                                 }
                                             }
                                     )
+                                #endif
                             }
                         }
                 }
@@ -287,7 +311,7 @@ private struct DrawerOverlayHost: View {
         #if os(iOS)
         .gesture(
             HorizontalPanGesture(
-                requireLeftward: true,
+                direction: .leftward,
                 shouldBegin: {
                     !gestureGate.isRowSwipeActive && !gestureGate.hasExpandedActions
                 },
