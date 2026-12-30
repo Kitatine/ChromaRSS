@@ -1180,6 +1180,9 @@ private struct DrawerFeedRowView<MenuContent: View, TrayContent: View>: View {
         .gesture(
             HorizontalPanGesture(
                 direction: .any,
+                onWillBegin: {
+                    gestureGate?.isRowSwipeActive = true
+                },
                 onChanged: { dx, _ in
                     gestureGate?.isRowSwipeActive = true
                     let clamped = max(-64.0, min(64.0, Double(dx) * 0.55))
@@ -1269,7 +1272,9 @@ enum HorizontalPanDirection {
 struct HorizontalPanGesture: UIGestureRecognizerRepresentable {
     var direction: HorizontalPanDirection = .any
     var horizontalBias: CGFloat = 1.5
+    var allowSimultaneous: Bool = false
     var shouldBegin: (() -> Bool)? = nil
+    var onWillBegin: (() -> Void)? = nil
     var onChanged: (CGFloat, CGFloat) -> Void
     var onEnded: (CGFloat, CGFloat, CGFloat) -> Void
     var onCancelled: () -> Void
@@ -1297,7 +1302,18 @@ struct HorizontalPanGesture: UIGestureRecognizerRepresentable {
             case .any:
                 break
             }
-            return abs(velocity.x) > abs(velocity.y) * parent.horizontalBias && abs(velocity.x) > 12
+            let allowed = abs(velocity.x) > abs(velocity.y) * parent.horizontalBias && abs(velocity.x) > 12
+            if allowed {
+                parent.onWillBegin?()
+            }
+            return allowed
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            parent.allowSimultaneous
         }
     }
 

@@ -96,6 +96,20 @@ struct RootTabView: View {
                     Color.black.opacity(0.45)
                         .ignoresSafeArea()
                         .onTapGesture { closeDrawer() }
+                        #if os(iOS)
+                        .gesture(
+                            HorizontalPanGesture(
+                                direction: .leftward,
+                                onChanged: { _, _ in },
+                                onEnded: { dx, _, vx in
+                                    if dx < -30 || vx < -300 {
+                                        closeDrawer()
+                                    }
+                                },
+                                onCancelled: {}
+                            )
+                        )
+                        #endif
                         .transition(.opacity)
                         .zIndex(1)
 
@@ -312,13 +326,24 @@ private struct DrawerOverlayHost: View {
         .gesture(
             HorizontalPanGesture(
                 direction: .leftward,
+                allowSimultaneous: true,
                 shouldBegin: {
                     !gestureGate.isRowSwipeActive && !gestureGate.hasExpandedActions
                 },
                 onChanged: { dx, _ in
+                    guard !gestureGate.isRowSwipeActive && !gestureGate.hasExpandedActions else {
+                        dragOffset = 0
+                        return
+                    }
                     dragOffset = min(0, dx)
                 },
                 onEnded: { dx, _, vx in
+                    guard !gestureGate.isRowSwipeActive && !gestureGate.hasExpandedActions else {
+                        withAnimation(.interactiveSpring(response: 0.25, dampingFraction: 0.88)) {
+                            dragOffset = 0
+                        }
+                        return
+                    }
                     if dx < -90 || (dx < -40 && vx < -450) {
                         dragOffset = 0
                         onClose()
