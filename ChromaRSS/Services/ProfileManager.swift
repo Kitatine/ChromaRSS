@@ -20,6 +20,7 @@ struct FeedProfile: Codable, Identifiable, Hashable, Sendable {
     var colorName: String
     var avatarFilename: String? = nil
     var pinnedFeedURLs: [String]? = nil
+    var folderOrder: [String]? = nil
 
     var isDefault: Bool { id == Self.defaultID }
 
@@ -257,6 +258,58 @@ final class ProfileManager {
               let existingIdx = pinned.firstIndex(of: feedURL) else { return }
         pinned.remove(at: existingIdx)
         profiles[index].pinnedFeedURLs = pinned.isEmpty ? nil : pinned
+        saveProfilesMetadata()
+    }
+
+    // MARK: Folder Ordering
+
+    var activeFolderOrder: [String] {
+        activeProfile.folderOrder ?? []
+    }
+
+    func orderedFolders(from folderNames: some Collection<String>) -> [String] {
+        FeedGrouping.sortedFolderNames(from: folderNames, preferredOrder: activeFolderOrder)
+    }
+
+    func setFolderOrder(_ order: [String]) {
+        guard let index = profiles.firstIndex(where: { $0.id == activeProfileID }) else { return }
+        var seen: Set<String> = []
+        let deduped = order.filter { seen.insert($0).inserted }
+        profiles[index].folderOrder = deduped.isEmpty ? nil : deduped
+        saveProfilesMetadata()
+    }
+
+    func moveFolder(_ dragged: String, to target: String, within currentFolders: [String]) {
+        guard let fromIdx = currentFolders.firstIndex(of: dragged),
+              let toIdx = currentFolders.firstIndex(of: target),
+              fromIdx != toIdx else { return }
+        var updated = currentFolders
+        updated.move(fromOffsets: IndexSet(integer: fromIdx), toOffset: toIdx > fromIdx ? toIdx + 1 : toIdx)
+        setFolderOrder(updated)
+    }
+
+    func moveFolder(_ folder: String, offset delta: Int, within currentFolders: [String]) {
+        guard let fromIdx = currentFolders.firstIndex(of: folder) else { return }
+        let targetIdx = fromIdx + delta
+        guard targetIdx >= 0, targetIdx < currentFolders.count, targetIdx != fromIdx else { return }
+        var updated = currentFolders
+        updated.move(fromOffsets: IndexSet(integer: fromIdx), toOffset: delta > 0 ? targetIdx + 1 : targetIdx)
+        setFolderOrder(updated)
+    }
+
+    func renameFolderInOrder(from oldName: String, to newName: String) {
+        guard let index = profiles.firstIndex(where: { $0.id == activeProfileID }),
+              var order = profiles[index].folderOrder else { return }
+        var updated: [String] = []
+        var seen: Set<String> = []
+        for item in order {
+            let mapped = (item == oldName) ? newName : item
+            if seen.insert(mapped).inserted {
+                updated.append(mapped)
+            }
+        }
+        order = updated
+        profiles[index].folderOrder = order.isEmpty ? nil : order
         saveProfilesMetadata()
     }
 
@@ -502,6 +555,16 @@ final class ProfileManager {
                 $0.title.localizedCaseInsensitiveContains(pinQuery) || $0.feedURL.localizedCaseInsensitiveContains(pinQuery)
             }), !isFeedPinned(match.feedURL) {
                 togglePin(feedURL: match.feedURL)
+            }
+        }
+
+        if let folderOrderSpec = AppSettings.launchValue("--sim-folder-order", in: args) {
+            let parsed = folderOrderSpec
+                .split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            if !parsed.isEmpty {
+                setFolderOrder(parsed)
             }
         }
 

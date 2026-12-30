@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import UniformTypeIdentifiers
 
 /// Inoreader-inspired slide-out sidebar drawer with profile switcher, smart streams,
 /// pinned feeds, collapsible folder accordions, and right-swipe 6-action feed controls.
@@ -29,6 +30,7 @@ struct InoreaderDrawerView: View {
     @State private var draggingFeedURL: String?
     @State private var dragFeedOffset: CGFloat = 0
     @State private var suppressRowTapUntil: Date = .distantPast
+    @State private var draggedFolder: String?
 
     @State private var showAddFeed = false
     @State private var manageGroupTarget: ManageGroupTarget?
@@ -76,7 +78,7 @@ struct InoreaderDrawerView: View {
 
     var body: some View {
         let groups = Dictionary(grouping: feeds) { FeedGrouping.folderName(for: $0) }
-        let sortedFolders = groups.keys.sorted()
+        let sortedFolders = profileManager.orderedFolders(from: groups.keys)
         let stats = computeStats()
         let pinnedURLs = profileManager.activePinnedFeedURLs
         let pinnedSet = Set(pinnedURLs)
@@ -101,6 +103,20 @@ struct InoreaderDrawerView: View {
 
                     feedsSectionHeader
 
+                    if isEditingFeeds && sortedFolders.count > 1 {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.up.arrow.down")
+                                .font(.caption2.bold())
+                                .foregroundStyle(accent.color)
+                            Text("Drag groups or tap arrows to reorder")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                        }
+                        .padding(.horizontal, ChromaSpacing.m)
+                        .padding(.bottom, 6)
+                    }
+
                     if !pinnedFeeds.isEmpty {
                         pinnedSection(pinnedFeeds: pinnedFeeds, unreadByFeedURL: stats.unreadByFeedURL)
                     }
@@ -122,7 +138,7 @@ struct InoreaderDrawerView: View {
                         }
                         .buttonStyle(.plain)
                     } else {
-                        ForEach(sortedFolders, id: \.self) { folder in
+                        ForEach(Array(sortedFolders.enumerated()), id: \.element) { folderIndex, folder in
                             let folderFeeds = (groups[folder] ?? []).sorted { lhs, rhs in
                                 let lhsPinned = pinnedSet.contains(lhs.feedURL)
                                 let rhsPinned = pinnedSet.contains(rhs.feedURL)
@@ -131,6 +147,9 @@ struct InoreaderDrawerView: View {
                             }
                             folderAccordion(
                                 folder: folder,
+                                folderIndex: folderIndex,
+                                totalFolders: sortedFolders.count,
+                                allFolders: sortedFolders,
                                 folderFeeds: folderFeeds,
                                 unreadByFeedURL: stats.unreadByFeedURL,
                                 pinnedSet: pinnedSet
@@ -239,6 +258,9 @@ struct InoreaderDrawerView: View {
                    $0.title.localizedCaseInsensitiveContains(propQuery) || $0.feedURL.localizedCaseInsensitiveContains(propQuery)
                }) {
                 propertiesFeed = match
+            }
+            if CommandLine.arguments.contains("--sim-edit-drawer") {
+                isEditingFeeds = true
             }
         }
         .onChange(of: expandedActionFeedURL) { _, newValue in
@@ -521,6 +543,9 @@ struct InoreaderDrawerView: View {
 
     private func folderAccordion(
         folder: String,
+        folderIndex: Int,
+        totalFolders: Int,
+        allFolders: [String],
         folderFeeds: [Feed],
         unreadByFeedURL: [String: Int],
         pinnedSet: Set<String>
@@ -576,6 +601,38 @@ struct InoreaderDrawerView: View {
                     .buttonStyle(.plain)
 
                     if isEditingFeeds {
+                        if totalFolders > 1 {
+                            Button {
+                                withAnimation(.snappy(duration: 0.22)) {
+                                    profileManager.moveFolder(folder, offset: -1, within: allFolders)
+                                }
+                            } label: {
+                                Image(systemName: "arrow.up")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(folderIndex > 0 ? .primary : .tertiary)
+                                    .frame(width: 24, height: 24)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(folderIndex == 0)
+                            .accessibilityLabel("Move \(folder) Up")
+
+                            Button {
+                                withAnimation(.snappy(duration: 0.22)) {
+                                    profileManager.moveFolder(folder, offset: 1, within: allFolders)
+                                }
+                            } label: {
+                                Image(systemName: "arrow.down")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(folderIndex < totalFolders - 1 ? .primary : .tertiary)
+                                    .frame(width: 24, height: 24)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(folderIndex >= totalFolders - 1)
+                            .accessibilityLabel("Move \(folder) Down")
+                        }
+
                         Button {
                             manageGroupTarget = .editGroup(folder)
                         } label: {
@@ -586,6 +643,14 @@ struct InoreaderDrawerView: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Edit Group \(folder)")
+
+                        if totalFolders > 1 {
+                            Image(systemName: "line.3.horizontal")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .padding(.leading, 2)
+                                .accessibilityHidden(true)
+                        }
                     }
                 }
                 .padding(.leading, ChromaSpacing.xs)
@@ -593,7 +658,42 @@ struct InoreaderDrawerView: View {
                 .padding(.vertical, 10)
             }
             .background(isFolderSelected ? accent.color.opacity(isDark ? 0.14 : 0.10) : Color.clear)
+            .opacity(draggedFolder == folder ? 0.45 : 1.0)
+            .onDrag {
+                draggedFolder = folder
+                return NSItemProvider(object: folder as NSString)
+            }
+            .onDrop(
+                of: [.plainText],
+                delegate: FolderReorderDropDelegate(
+                    targetFolder: folder,
+                    draggedFolder: $draggedFolder
+                ) { from, to in
+                    profileManager.moveFolder(from, to: to, within: allFolders)
+                }
+            )
             .contextMenu {
+                if folderIndex > 0 {
+                    Button {
+                        withAnimation(.snappy(duration: 0.22)) {
+                            profileManager.moveFolder(folder, offset: -1, within: allFolders)
+                        }
+                    } label: {
+                        Label("Move Group Up", systemImage: "arrow.up")
+                    }
+                }
+                if folderIndex < totalFolders - 1 {
+                    Button {
+                        withAnimation(.snappy(duration: 0.22)) {
+                            profileManager.moveFolder(folder, offset: 1, within: allFolders)
+                        }
+                    } label: {
+                        Label("Move Group Down", systemImage: "arrow.down")
+                    }
+                }
+                if totalFolders > 1 {
+                    Divider()
+                }
                 Button {
                     manageGroupTarget = .editGroup(folder)
                 } label: {
@@ -999,5 +1099,31 @@ struct InoreaderDrawerView: View {
 
     private func formattedCount(_ value: Int) -> String {
         value > 999 ? "1000+" : "\(value)"
+    }
+}
+
+struct FolderReorderDropDelegate: DropDelegate {
+    let targetFolder: String
+    @Binding var draggedFolder: String?
+    let onReorder: (_ from: String, _ to: String) -> Void
+
+    func dropEntered(info: DropInfo) {
+        MainActor.assumeIsolated {
+            guard let dragged = draggedFolder, dragged != targetFolder else { return }
+            withAnimation(.snappy(duration: 0.22)) {
+                onReorder(dragged, targetFolder)
+            }
+        }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        MainActor.assumeIsolated {
+            draggedFolder = nil
+        }
+        return true
     }
 }

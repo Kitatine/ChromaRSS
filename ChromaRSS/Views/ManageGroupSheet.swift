@@ -22,6 +22,7 @@ struct ManageGroupSheet: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.chromaTheme) private var theme
     @Environment(\.chromaAccent) private var accent
+    @Environment(ProfileManager.self) private var profileManager
     @Query(sort: \Feed.title) private var feeds: [Feed]
 
     @State private var groupName = ""
@@ -285,6 +286,9 @@ struct ManageGroupSheet: View {
                       FeedGrouping.folderName(for: feed) == existing {
                 feed.folderName = nil
             }
+        }
+        if case .editGroup(let existing) = target, existing != name {
+            profileManager.renameFolderInOrder(from: existing, to: name)
         }
         try? modelContext.save()
         dismiss()

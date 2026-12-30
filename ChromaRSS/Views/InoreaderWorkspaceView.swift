@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import UniformTypeIdentifiers
 
 enum WorkspaceSidebarItem: Hashable {
     case unread
@@ -33,6 +34,7 @@ struct InoreaderWorkspaceView: View {
     @State private var propertiesFeed: Feed?
     @State private var chooseFolderFeed: Feed?
     @State private var collapsedFolders: Set<String> = []
+    @State private var draggedFolder: String?
 
     var body: some View {
         @Bindable var m = manager
@@ -110,7 +112,8 @@ struct InoreaderWorkspaceView: View {
                         Label("Subscribe to a Feed…", systemImage: "plus.circle")
                     }
                 } else {
-                    ForEach(groups.keys.sorted(), id: \.self) { folder in
+                    let sortedFolders = profileManager.orderedFolders(from: groups.keys)
+                    ForEach(Array(sortedFolders.enumerated()), id: \.element) { folderIndex, folder in
                         let folderFeeds = groups[folder] ?? []
                         let folderUnread = folderFeeds.reduce(0) { $0 + $1.unreadCount }
                         let isCollapsed = collapsedFolders.contains(folder)
@@ -142,7 +145,42 @@ struct InoreaderWorkspaceView: View {
                         }
                         .contentShape(Rectangle())
                         .tag(WorkspaceSidebarItem.folder(folder))
+                        .opacity(draggedFolder == folder ? 0.45 : 1.0)
+                        .onDrag {
+                            draggedFolder = folder
+                            return NSItemProvider(object: folder as NSString)
+                        }
+                        .onDrop(
+                            of: [.plainText],
+                            delegate: FolderReorderDropDelegate(
+                                targetFolder: folder,
+                                draggedFolder: $draggedFolder
+                            ) { from, to in
+                                profileManager.moveFolder(from, to: to, within: sortedFolders)
+                            }
+                        )
                         .contextMenu {
+                            if folderIndex > 0 {
+                                Button {
+                                    withAnimation(.snappy(duration: 0.22)) {
+                                        profileManager.moveFolder(folder, offset: -1, within: sortedFolders)
+                                    }
+                                } label: {
+                                    Label("Move Group Up", systemImage: "arrow.up")
+                                }
+                            }
+                            if folderIndex < sortedFolders.count - 1 {
+                                Button {
+                                    withAnimation(.snappy(duration: 0.22)) {
+                                        profileManager.moveFolder(folder, offset: 1, within: sortedFolders)
+                                    }
+                                } label: {
+                                    Label("Move Group Down", systemImage: "arrow.down")
+                                }
+                            }
+                            if sortedFolders.count > 1 {
+                                Divider()
+                            }
                             Button {
                                 manageGroupTarget = .editGroup(folder)
                             } label: {
