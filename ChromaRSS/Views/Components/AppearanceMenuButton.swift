@@ -53,6 +53,7 @@ enum StreamFilter: String, CaseIterable, Identifiable {
 struct FilterPillBar: View {
     @Binding var selection: StreamFilter
     let unreadCount: Int
+    var onMarkAllRead: (() -> Void)? = nil
     @Environment(\.chromaTheme) private var theme
     @Environment(\.chromaAccent) private var accent
 
@@ -83,6 +84,22 @@ struct FilterPillBar: View {
                         .chromaPillSurface(theme: theme, isSelected: isSelected)
                     }
                     .buttonStyle(.plain)
+                }
+
+                if unreadCount > 0, let onMarkAllRead {
+                    Button(action: onMarkAllRead) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "checkmark.circle")
+                                .foregroundStyle(accent.color)
+                            Text("Read All")
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .chromaPillSurface(theme: theme, isSelected: false)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Mark all as read")
                 }
             }
             .padding(.horizontal, ChromaSpacing.m)

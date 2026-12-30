@@ -340,6 +340,19 @@ struct InoreaderWorkspaceView: View {
                                     }
                                     Divider()
                                     Button {
+                                        let pid = profileID
+                                        let url = feed.feedURL
+                                        let descriptor = FetchDescriptor<Article>(
+                                            predicate: #Predicate { $0.profileID == pid && $0.feedURL == url && !$0.isRead }
+                                        )
+                                        let unread = (try? modelContext.fetch(descriptor)) ?? []
+                                        guard !unread.isEmpty else { return }
+                                        for article in unread { article.isRead = true }
+                                        try? modelContext.save()
+                                    } label: {
+                                        Label("Mark All as Read", systemImage: "checkmark.circle")
+                                    }
+                                    Button {
                                         Task { try? await sync.refresh(feed: feed, in: modelContext) }
                                     } label: {
                                         Label("Refresh Feed", systemImage: "arrow.clockwise")
