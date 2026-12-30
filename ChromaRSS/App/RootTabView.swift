@@ -259,6 +259,20 @@ struct RootTabView: View {
 final class DrawerGestureGate {
     var isRowSwipeActive: Bool = false
     var hasExpandedActions: Bool = false
+    var didBlockCurrentDrawerDrag: Bool = false
+}
+
+private enum DrawerDragState: Equatable {
+    case idle
+    case blocked
+    case dragging(CGFloat)
+
+    var offset: CGFloat {
+        if case .dragging(let dx) = self {
+            return min(0, dx)
+        }
+        return 0
+    }
 }
 
 /// Isolates active drag translation state so swiping the drawer does not re-render the main tab hierarchy.
@@ -270,9 +284,8 @@ private struct DrawerOverlayHost: View {
     var onClose: () -> Void
 
     @Environment(ProfileManager.self) private var profileManager
-    @State private var dragOffset: CGFloat = 0
+    @GestureState private var dragState: DrawerDragState = .idle
     @State private var gestureGate = DrawerGestureGate()
-    @State private var blockDrawerDrag = false
 
     var body: some View {
         InoreaderDrawerView(
@@ -284,37 +297,56 @@ private struct DrawerOverlayHost: View {
         )
         .id(profileManager.activeProfileID)
         .frame(width: drawerWidth)
-        .offset(x: min(0, dragOffset))
+        .offset(x: dragState.offset)
+        .animation(.interactiveSpring(response: 0.25, dampingFraction: 0.88), value: dragState.offset)
         .simultaneousGesture(
             DragGesture(minimumDistance: 28, coordinateSpace: .local)
-                .onChanged { value in
-                    if gestureGate.isRowSwipeActive || gestureGate.hasExpandedActions {
-                        blockDrawerDrag = true
-                        dragOffset = 0
+                .updating($dragState) { value, state, _ in
+                    if state == .blocked {
                         return
                     }
-                    guard !blockDrawerDrag else { return }
+                    let shouldBlock = MainActor.assumeIsolated {
+                        if state == .idle {
+                            let blocked = gestureGate.isRowSwipeActive || gestureGate.hasExpandedActions
+                            gestureGate.didBlockCurrentDrawerDrag = blocked
+                            return blocked
+                        }
+                        return gestureGate.didBlockCurrentDrawerDrag || gestureGate.isRowSwipeActive || gestureGate.hasExpandedActions
+                    }
+                    if shouldBlock {
+                        state = .blocked
+                        return
+                    }
                     let dx = value.translation.width
                     let dy = value.translation.height
-                    guard dx < 0, abs(dx) > abs(dy) * 1.4 else { return }
-                    dragOffset = dx
-                }
-                .onEnded { value in
-                    defer { blockDrawerDrag = false }
-                    if blockDrawerDrag || gestureGate.isRowSwipeActive || gestureGate.hasExpandedActions {
-                        dragOffset = 0
+                    if abs(dy) > abs(dx) {
+                        MainActor.assumeIsolated {
+                            gestureGate.didBlockCurrentDrawerDrag = true
+                        }
+                        state = .blocked
                         return
                     }
-                    if value.translation.width < -90 {
-                        dragOffset = 0
+                    guard dx < 0, abs(dx) > abs(dy) * 1.4 else { return }
+                    state = .dragging(dx)
+                }
+                .onEnded { value in
+                    let wasBlocked = gestureGate.didBlockCurrentDrawerDrag
+                        || gestureGate.isRowSwipeActive
+                        || gestureGate.hasExpandedActions
+                    gestureGate.didBlockCurrentDrawerDrag = false
+                    guard !wasBlocked else { return }
+                    let dx = value.translation.width
+                    let dy = value.translation.height
+                    if dx < -90 && abs(dx) > abs(dy) * 1.4 {
                         onClose()
-                    } else {
-                        withAnimation(.spring(response: 0.25, dampingFraction: 0.88)) {
-                            dragOffset = 0
-                        }
                     }
                 }
         )
+        .onChange(of: dragState) { _, newValue in
+            if newValue == .idle {
+                gestureGate.didBlockCurrentDrawerDrag = false
+            }
+        }
         .transition(.move(edge: .leading))
     }
 }

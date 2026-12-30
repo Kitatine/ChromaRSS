@@ -304,6 +304,11 @@ struct InoreaderDrawerView: View {
         .task(id: "\(profileID)|\(feeds.count)|\(sync.isRefreshing)") {
             refreshDrawerStats()
         }
+        .onDisappear {
+            gestureGate?.isRowSwipeActive = false
+            gestureGate?.hasExpandedActions = false
+            gestureGate?.didBlockCurrentDrawerDrag = false
+        }
     }
 
     private var drawerBackground: some View {
@@ -1158,15 +1163,17 @@ private struct DrawerFeedRowView<MenuContent: View, TrayContent: View>: View {
                         : (isSelected ? accentColor.opacity(isDark ? 0.16 : 0.11) : Color.clear)
                 )
                 .offset(x: dragOffset)
+                .animation(.interactiveSpring(response: 0.26, dampingFraction: 0.86), value: dragOffset)
             }
             .contentShape(Rectangle())
             .contextMenu { contextMenu() }
 
             if isActionsOpen {
                 actionTray()
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+                    .transition(.opacity)
             }
         }
+        .clipped()
         .contentShape(Rectangle())
         .simultaneousGesture(
             DragGesture(minimumDistance: 12, coordinateSpace: .local)
@@ -1178,7 +1185,7 @@ private struct DrawerFeedRowView<MenuContent: View, TrayContent: View>: View {
                         return
                     }
                     if state == 0 {
-                        Task { @MainActor in
+                        MainActor.assumeIsolated {
                             gestureGate?.isRowSwipeActive = true
                         }
                     }
@@ -1197,16 +1204,18 @@ private struct DrawerFeedRowView<MenuContent: View, TrayContent: View>: View {
                         suppressTapUntil = Date().addingTimeInterval(0.35)
                         onToggleActions()
                     }
-                    Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(100))
-                        if dragOffset == 0 {
-                            gestureGate?.isRowSwipeActive = false
-                        }
+                    MainActor.assumeIsolated {
+                        gestureGate?.isRowSwipeActive = false
                     }
                 }
         )
         .onChange(of: dragOffset) { _, newValue in
             if newValue == 0 {
+                gestureGate?.isRowSwipeActive = false
+            }
+        }
+        .onChange(of: isActionsOpen) { _, newValue in
+            if !newValue {
                 gestureGate?.isRowSwipeActive = false
             }
         }

@@ -124,7 +124,7 @@ final class FeedSyncService {
             )
             context.insert(feed)
         }
-        apply(parsed, to: feed, in: context)
+        _ = apply(parsed, to: feed, in: context)
         try context.save()
         lastError = nil
         return feed
@@ -196,7 +196,7 @@ final class FeedSyncService {
         let errorKey = "\(feed.profileID)|\(feed.feedURL)"
         do {
             let parsed = try await Self.fetch(feed.feedURL)
-            apply(parsed, to: feed, in: context)
+            _ = apply(parsed, to: feed, in: context)
             try context.save()
             feedErrors.removeValue(forKey: errorKey)
         } catch {
@@ -204,6 +204,22 @@ final class FeedSyncService {
                 feedErrors[errorKey] = error.localizedDescription
             }
             throw error
+        }
+    }
+
+    private actor FeedFetchQueue {
+        private let urls: [String]
+        private var nextIndex = 0
+
+        init(urls: [String]) {
+            self.urls = urls
+        }
+
+        func next() -> String? {
+            guard nextIndex < urls.count else { return nil }
+            let url = urls[nextIndex]
+            nextIndex += 1
+            return url
         }
     }
 
@@ -235,29 +251,25 @@ final class FeedSyncService {
         defer { endRefresh(for: startGeneration) }
         let feedByURL = Dictionary(uniqueKeysWithValues: feeds.map { ($0.feedURL, $0) })
         let urls = feeds.map(\.feedURL)
-        let maxConcurrency = 6
+        let maxConcurrency = 8
 
-        // Avoid `withTaskGroup` returning `(String, Result<ParsedFeed, Error>)`:
-        // Release `-O`/`wholemodule` builds on Xcode 27.3 + iOS 26.5 crashed inside
-        // `swift::AsyncTask::completeFuture` -> `__cxa_pure_virtual` when tearing down
-        // child tasks returning nested existential `Error` tuples.
+        // Sliding-window worker pool (avoids `withTaskGroup` nested existential `Error`
+        // tuples that crashed on Xcode 27.3 Release + iOS 26.5, and avoids batch tail blocking).
+        let queue = FeedFetchQueue(urls: urls)
+        let workerCount = min(maxConcurrency, urls.count)
+        let workers: [Task<[FeedFetchOutcome], Never>] = (0..<workerCount).map { _ in
+            Task<[FeedFetchOutcome], Never> {
+                var local: [FeedFetchOutcome] = []
+                while !Task.isCancelled, let url = await queue.next() {
+                    local.append(await Self.fetchOutcome(for: url))
+                }
+                return local
+            }
+        }
         var outcomes: [FeedFetchOutcome] = []
         outcomes.reserveCapacity(urls.count)
-        var batchStart = 0
-        while batchStart < urls.count {
-            guard startGeneration == refreshGeneration, !Task.isCancelled else { return }
-            let batchEnd = min(batchStart + maxConcurrency, urls.count)
-            let batchURLs = Array(urls[batchStart..<batchEnd])
-            batchStart = batchEnd
-
-            let tasks = batchURLs.map { url in
-                Task<FeedFetchOutcome, Never> {
-                    await Self.fetchOutcome(for: url)
-                }
-            }
-            for task in tasks {
-                outcomes.append(await task.value)
-            }
+        for worker in workers {
+            outcomes.append(contentsOf: await worker.value)
         }
 
         // Skip writing results if the user switched or deleted a profile mid-refresh.
@@ -266,6 +278,7 @@ final class FeedSyncService {
         let targetProfileID = feeds.first?.profileID ?? FeedProfile.defaultID
         var failedFeeds: [(title: String, reason: String)] = []
         var succeededCount = 0
+        var totalArticleChanges = 0
         var dirty = false
         for outcome in outcomes {
             let url = outcome.url
@@ -276,8 +289,12 @@ final class FeedSyncService {
                 succeededCount += 1
                 feedErrors.removeValue(forKey: errorKey)
                 if let feed {
-                    apply(parsed, to: feed, in: context)
-                    dirty = true
+                    let prevUpdated = feed.lastUpdated
+                    let changed = apply(parsed, to: feed, in: context)
+                    totalArticleChanges += changed
+                    if changed > 0 || feed.lastUpdated != prevUpdated {
+                        dirty = true
+                    }
                 }
             } else if outcome.isCancelled {
                 continue
@@ -288,9 +305,19 @@ final class FeedSyncService {
                 failedFeeds.append((title: feedLabel, reason: reason))
             }
         }
-        let prunedCount = pruneOldArticles(profileID: targetProfileID, in: context)
-        if dirty || prunedCount > 0 {
+        if dirty {
             try? context.save()
+            await Task.yield()
+        }
+        if totalArticleChanges > 0 {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(500))
+                guard let self, self.refreshGeneration == startGeneration else { return }
+                let prunedCount = self.pruneOldArticles(profileID: targetProfileID, in: context)
+                if prunedCount > 0 {
+                    try? context.save()
+                }
+            }
         }
         if failedFeeds.isEmpty {
             setTransientError(nil)
@@ -394,19 +421,21 @@ final class FeedSyncService {
         }
     }
 
-    private func apply(_ parsed: ParsedFeed, to feed: Feed, in context: ModelContext) {
+    @discardableResult
+    private func apply(_ parsed: ParsedFeed, to feed: Feed, in context: ModelContext) -> Int {
         if feed.title.isEmpty || feed.articles.isEmpty { feed.title = parsed.title.isEmpty ? feed.title : parsed.title }
-        feed.siteURL = parsed.siteURL ?? feed.siteURL
-        feed.feedDescription = parsed.description ?? feed.feedDescription
-        feed.iconURL = parsed.iconURL ?? feed.iconURL
-        feed.lastUpdated = Date()
+        if let incomingSite = parsed.siteURL, incomingSite != feed.siteURL { feed.siteURL = incomingSite }
+        if let incomingDesc = parsed.description, incomingDesc != feed.feedDescription { feed.feedDescription = incomingDesc }
+        if let incomingIcon = parsed.iconURL, incomingIcon != feed.iconURL { feed.iconURL = incomingIcon }
         let existingByKey = Dictionary(feed.articles.map { ($0.uniqueKey, $0) }, uniquingKeysWith: { first, _ in first })
         let pid = feed.profileID
+        var insertedOrUpdatedCount = 0
         for a in parsed.articles.prefix(150) {
             let key = Article.makeUniqueKey(profileID: pid, feedURL: feed.feedURL, guid: a.guid)
             if let existing = existingByKey[key] {
                 if existing.commentsURL == nil, let incomingComments = a.commentsURL, !incomingComments.isEmpty {
                     existing.commentsURL = incomingComments
+                    insertedOrUpdatedCount += 1
                 }
                 continue
             }
@@ -425,7 +454,13 @@ final class FeedSyncService {
             )
             article.feed = feed
             context.insert(article)
+            insertedOrUpdatedCount += 1
         }
+        let now = Date()
+        if insertedOrUpdatedCount > 0 || feed.lastUpdated == nil || now.timeIntervalSince(feed.lastUpdated!) > 60 {
+            feed.lastUpdated = now
+        }
+        return insertedOrUpdatedCount
     }
 
     private func fetchFeed(url: String, profileID: String = FeedProfile.defaultID, in context: ModelContext) throws -> Feed? {
