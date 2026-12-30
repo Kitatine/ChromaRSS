@@ -378,7 +378,7 @@ final class RSSHubResolverTests: XCTestCase {
     func testResolveFetchURL() {
         XCTAssertEqual(
             RSSHubResolver.resolveFetchURL(for: "rsshub://github/trending/daily/swift")?.absoluteString,
-            "https://rsshub.app/github/trending/daily/swift"
+            "https://rsshub.rssforever.com/github/trending/daily/swift"
         )
         XCTAssertEqual(
             RSSHubResolver.resolveFetchURL(
@@ -390,14 +390,49 @@ final class RSSHubResolverTests: XCTestCase {
         XCTAssertEqual(
             RSSHubResolver.resolveFetchURL(
                 for: "rsshub://sspai/matrix",
-                instanceBaseURL: "rsshub.pseudoyu.com/"
+                instanceBaseURL: "rsshub.cups.moe/"
             )?.absoluteString,
-            "https://rsshub.pseudoyu.com/sspai/matrix"
+            "https://rsshub.cups.moe/sspai/matrix"
         )
         XCTAssertEqual(
             RSSHubResolver.resolveFetchURL(for: "https://zenn.dev/feed", instanceBaseURL: "https://rsshub.app")?.absoluteString,
             "https://zenn.dev/feed"
         )
+    }
+
+    func testCandidateFetchURLsPublicVsCustom() {
+        let publicCandidates = RSSHubResolver.candidateFetchURLs(
+            for: "rsshub://github/trending/daily/swift",
+            instanceBaseURL: "https://rsshub.app"
+        ).map(\.absoluteString)
+        XCTAssertEqual(publicCandidates, [
+            "https://rsshub.app/github/trending/daily/swift",
+            "https://rsshub.rssforever.com/github/trending/daily/swift",
+            "https://rsshub.cups.moe/github/trending/daily/swift"
+        ])
+
+        let customCandidates = RSSHubResolver.candidateFetchURLs(
+            for: "rsshub://36kr/newsflashes",
+            instanceBaseURL: "http://127.0.0.1:1200"
+        ).map(\.absoluteString)
+        XCTAssertEqual(customCandidates, [
+            "http://127.0.0.1:1200/36kr/newsflashes"
+        ])
+    }
+
+    func testRSSHubMirrorFailoverOn403() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockRSSHubURLProtocol.self]
+        let session = URLSession(configuration: config)
+
+        let (canonicalURL, parsed) = try await FeedDiscovery.resolveFeed(
+            from: "rsshub://github/trending/daily/swift",
+            rssHubInstanceURL: "https://rsshub.app",
+            session: session
+        )
+        XCTAssertEqual(canonicalURL.absoluteString, "rsshub://github/trending/daily/swift")
+        XCTAssertEqual(parsed.title, "GitHub Trending Swift")
+        XCTAssertEqual(parsed.articles.first?.title, "swift-example")
     }
 
     func testSuggestedRSSHubRoute() throws {
@@ -456,4 +491,48 @@ final class RSSHubResolverTests: XCTestCase {
             RSSHubResolver.suggestedRSSHubRoute(for: try XCTUnwrap(URL(string: "https://example.com/blog")))
         )
     }
+}
+
+private final class MockRSSHubURLProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        if url.host == "rsshub.app" {
+            let response = HTTPURLResponse(url: url, statusCode: 403, httpVersion: nil, headerFields: nil)!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data("Forbidden".utf8))
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
+        let xml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0">
+          <channel>
+            <title>GitHub Trending Swift</title>
+            <link>https://github.com/trending/swift</link>
+            <item>
+              <title>swift-example</title>
+              <link>https://github.com/example/swift-example</link>
+              <guid>swift-example</guid>
+            </item>
+          </channel>
+        </rss>
+        """
+        let response = HTTPURLResponse(
+            url: url,
+            statusCode: 200,
+            httpVersion: nil,
+            headerFields: ["Content-Type": "application/rss+xml; charset=utf-8"]
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(xml.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }

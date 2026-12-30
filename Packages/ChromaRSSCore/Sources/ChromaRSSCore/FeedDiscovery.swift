@@ -114,7 +114,7 @@ public enum FeedDiscovery {
         session: URLSession
     ) async throws -> (Data, URLResponse) {
         var req = URLRequest(url: url)
-        req.timeoutInterval = 12
+        req.timeoutInterval = 18
         req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         req.setValue("application/rss+xml, application/atom+xml, application/feed+json, application/xml, text/xml, text/html;q=0.8, */*;q=0.5", forHTTPHeaderField: "Accept")
         for (header, value) in extraHeaders {
@@ -138,10 +138,39 @@ public enum FeedDiscovery {
         extraHeaders: [String: String] = [:],
         session: URLSession = .shared
     ) async throws -> ParsedFeed {
+        if RSSHubResolver.isRSSHubScheme(feedURLString) {
+            return try await fetchRSSHubFeed(
+                feedURLString: feedURLString,
+                rssHubInstanceURL: rssHubInstanceURL,
+                extraHeaders: extraHeaders,
+                session: session
+            )
+        }
         guard let url = RSSHubResolver.resolveFetchURL(for: feedURLString, instanceBaseURL: rssHubInstanceURL) else {
             throw FeedDiscoveryError.invalidURL
         }
         return try await fetchFeed(at: url, extraHeaders: extraHeaders, session: session)
+    }
+
+    private static func fetchRSSHubFeed(
+        feedURLString: String,
+        rssHubInstanceURL: String,
+        extraHeaders: [String: String] = [:],
+        session: URLSession = .shared
+    ) async throws -> ParsedFeed {
+        let candidates = RSSHubResolver.candidateFetchURLs(for: feedURLString, instanceBaseURL: rssHubInstanceURL)
+        guard !candidates.isEmpty else {
+            throw FeedDiscoveryError.invalidURL
+        }
+        var lastError: Error?
+        for candidate in candidates {
+            do {
+                return try await fetchFeed(at: candidate, extraHeaders: extraHeaders, session: session)
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError ?? FeedDiscoveryError.invalidURL
     }
 
     public static func resolveFeed(
@@ -151,11 +180,14 @@ public enum FeedDiscovery {
     ) async throws -> (feedURL: URL, parsedFeed: ParsedFeed) {
         if RSSHubResolver.isRSSHubScheme(userInput) {
             guard let canonical = RSSHubResolver.canonicalRSSHubURL(from: userInput),
-                  let canonicalURL = URL(string: canonical),
-                  let fetchURL = RSSHubResolver.resolveFetchURL(for: canonical, instanceBaseURL: rssHubInstanceURL) else {
+                  let canonicalURL = URL(string: canonical) else {
                 throw FeedDiscoveryError.invalidURL
             }
-            let parsed = try await fetchFeed(at: fetchURL, session: session)
+            let parsed = try await fetchRSSHubFeed(
+                feedURLString: canonical,
+                rssHubInstanceURL: rssHubInstanceURL,
+                session: session
+            )
             return (canonicalURL, parsed)
         }
 
@@ -167,8 +199,7 @@ public enum FeedDiscovery {
         } catch {
             if let route = RSSHubResolver.suggestedRSSHubRoute(for: url),
                let routeURL = URL(string: route),
-               let resolved = RSSHubResolver.resolveFetchURL(for: route, instanceBaseURL: rssHubInstanceURL),
-               let parsed = try? await fetchFeed(at: resolved, session: session) {
+               let parsed = try? await fetchRSSHubFeed(feedURLString: route, rssHubInstanceURL: rssHubInstanceURL, session: session) {
                 return (routeURL, parsed)
             }
             throw error
@@ -241,8 +272,7 @@ public enum FeedDiscovery {
 
         if let route = RSSHubResolver.suggestedRSSHubRoute(for: finalURL),
            let routeURL = URL(string: route),
-           let resolved = RSSHubResolver.resolveFetchURL(for: route, instanceBaseURL: rssHubInstanceURL),
-           let parsed = try? await fetchFeed(at: resolved, session: session) {
+           let parsed = try? await fetchRSSHubFeed(feedURLString: route, rssHubInstanceURL: rssHubInstanceURL, session: session) {
             return (routeURL, parsed)
         }
 

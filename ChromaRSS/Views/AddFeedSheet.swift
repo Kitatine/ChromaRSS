@@ -34,30 +34,44 @@ struct AddFeedSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: ChromaSpacing.l) {
-                    subscribeCard
-                    feedbackBanners
-                    rssHubQuickRoutesCard
-                    starterFeedsCard
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: ChromaSpacing.l) {
+                        subscribeCard
+                        feedbackBanners
+                            .id("feedbackBanners")
+                        rssHubQuickRoutesCard
+                            .id("rssHubQuickRoutes")
+                        starterFeedsCard
+                    }
+                    .padding(ChromaSpacing.m)
                 }
-                .padding(ChromaSpacing.m)
-            }
-            .chromaCanvasBackground()
-            .navigationTitle("Add Feed")
-            .chromaInlineTitle()
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
+                .chromaCanvasBackground()
+                .navigationTitle("Add Feed")
+                .chromaInlineTitle()
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Done") { dismiss() }
+                    }
                 }
-            }
-            .onAppear {
-                preferExtension = settings.defaultOpenInExtensionBrowser
-                if let prefill = AppSettings.launchValue("--sim-add-feed-url") {
-                    urlText = prefill
-                    isURLFocused = false
-                } else {
-                    isURLFocused = true
+                .onAppear {
+                    preferExtension = settings.defaultOpenInExtensionBrowser
+                    if let prefill = AppSettings.launchValue("--sim-add-feed-url") {
+                        urlText = prefill
+                        isURLFocused = false
+                    } else if let autoRoute = AppSettings.launchValue("--sim-auto-subscribe-rsshub") {
+                        isURLFocused = false
+                        if !existingFeeds.contains(where: { $0.feedURL == autoRoute }) {
+                            let folder = RSSHubRoutePreset.all.first(where: { $0.route == autoRoute })?.folder ?? "Tech"
+                            subscribePresetURL(autoRoute, folderName: folder)
+                        }
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(250))
+                            proxy.scrollTo("feedbackBanners", anchor: .top)
+                        }
+                    } else {
+                        isURLFocused = true
+                    }
                 }
             }
         }
@@ -303,7 +317,7 @@ struct AddFeedSheet: View {
     }
 
     private var rssHubQuickRoutesCard: some View {
-        let host = RSSHubResolver.normalizedBaseURL(settings.rssHubInstanceURL)?.host ?? "rsshub.app"
+        let host = RSSHubResolver.normalizedBaseURL(settings.rssHubInstanceURL)?.host ?? "rsshub.rssforever.com"
         return VStack(alignment: .leading, spacing: ChromaSpacing.s) {
             HStack {
                 Label("RSSHub Quick Routes", systemImage: "dot.radiowaves.left.and.right")
@@ -317,7 +331,7 @@ struct AddFeedSheet: View {
                     .background(theme.elevatedColor, in: Capsule())
             }
 
-            Text("Subscribe directly to sites without native RSS via your configured RSSHub instance.")
+            Text("Subscribe directly to sites without native RSS via your configured RSSHub instance, with automatic public mirror failover.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
