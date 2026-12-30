@@ -22,8 +22,6 @@ struct InoreaderDrawerView: View {
     @Environment(FeedSyncService.self) private var sync
 
     @Query private var feeds: [Feed]
-    @Query private var allArticles: [Article]
-    @Query private var bookmarks: [BookmarkItem]
 
     init(
         profileID: String = FeedProfile.defaultID,
@@ -39,8 +37,6 @@ struct InoreaderDrawerView: View {
         self.gestureGate = gestureGate
         let pid = profileID
         _feeds = Query(filter: #Predicate { $0.profileID == pid }, sort: \Feed.title)
-        _allArticles = Query(filter: #Predicate { $0.profileID == pid }, sort: \Article.sortDate, order: .reverse)
-        _bookmarks = Query(filter: #Predicate { $0.profileID == pid }, sort: \BookmarkItem.createdAt, order: .reverse)
     }
 
     @State private var isProfileDropdownOpen = false
@@ -57,6 +53,7 @@ struct InoreaderDrawerView: View {
     @State private var showReadingHeatmap = false
     @State private var toastMessage: String?
     @State private var hasAppliedLaunchArgs = false
+    @State private var stats = DrawerArticleStats()
 
     private var isDark: Bool {
         theme == .dark || (theme == .system && systemColorScheme == .dark)
@@ -72,32 +69,45 @@ struct InoreaderDrawerView: View {
     private struct DrawerArticleStats {
         var unreadCount = 0
         var todayCount = 0
-        var savedCount = 0
+        var bookmarkCount = 0
         var unreadByFeedURL: [String: Int] = [:]
     }
 
-    private func computeStats() -> DrawerArticleStats {
+    private func refreshDrawerStats() {
+        let pid = profileID
         let startOfToday = Calendar.current.startOfDay(for: Date())
-        var stats = DrawerArticleStats()
-        for article in allArticles {
-            if !article.isRead {
-                stats.unreadCount += 1
-                stats.unreadByFeedURL[article.feedURL, default: 0] += 1
-            }
-            if article.sortDate >= startOfToday {
-                stats.todayCount += 1
-            }
-            if article.isStarred {
-                stats.savedCount += 1
-            }
+
+        let todayCount = (try? modelContext.fetchCount(
+            FetchDescriptor<Article>(predicate: #Predicate { $0.profileID == pid && $0.sortDate >= startOfToday })
+        )) ?? 0
+        let bookmarkCount = (try? modelContext.fetchCount(
+            FetchDescriptor<BookmarkItem>(predicate: #Predicate { $0.profileID == pid })
+        )) ?? 0
+
+        var unreadDescriptor = FetchDescriptor<Article>(
+            predicate: #Predicate { $0.profileID == pid && !$0.isRead }
+        )
+        unreadDescriptor.propertiesToFetch = [\.feedURL]
+        let unreadArticles = (try? modelContext.fetch(unreadDescriptor)) ?? []
+
+        var unreadByFeedURL: [String: Int] = [:]
+        unreadByFeedURL.reserveCapacity(feeds.count)
+        for article in unreadArticles {
+            unreadByFeedURL[article.feedURL, default: 0] += 1
         }
-        return stats
+
+        stats = DrawerArticleStats(
+            unreadCount: unreadArticles.count,
+            todayCount: todayCount,
+            bookmarkCount: bookmarkCount,
+            unreadByFeedURL: unreadByFeedURL
+        )
     }
 
     var body: some View {
         let groups = Dictionary(grouping: feeds) { FeedGrouping.folderName(for: $0) }
         let sortedFolders = profileManager.orderedFolders(from: groups.keys)
-        let stats = computeStats()
+        let currentStats = stats
         let pinnedURLs = profileManager.activePinnedFeedURLs
         let pinnedSet = Set(pinnedURLs)
         let pinnedFeeds = pinnedURLs.compactMap { url in feeds.first(where: { $0.feedURL == url }) }
@@ -120,7 +130,7 @@ struct InoreaderDrawerView: View {
                     .padding(.top, ChromaSpacing.xs)
                     .padding(.bottom, 4)
 
-                    smartStreamsSection(stats: stats)
+                    smartStreamsSection(stats: currentStats)
 
                     Divider()
                         .opacity(isDark ? 0.35 : 0.65)
@@ -143,7 +153,7 @@ struct InoreaderDrawerView: View {
                     }
 
                     if !pinnedFeeds.isEmpty {
-                        pinnedSection(pinnedFeeds: pinnedFeeds, unreadByFeedURL: stats.unreadByFeedURL)
+                        pinnedSection(pinnedFeeds: pinnedFeeds, unreadByFeedURL: currentStats.unreadByFeedURL)
                     }
 
                     if feeds.isEmpty {
@@ -176,7 +186,7 @@ struct InoreaderDrawerView: View {
                                 totalFolders: sortedFolders.count,
                                 allFolders: sortedFolders,
                                 folderFeeds: folderFeeds,
-                                unreadByFeedURL: stats.unreadByFeedURL,
+                                unreadByFeedURL: currentStats.unreadByFeedURL,
                                 pinnedSet: pinnedSet
                             )
                         }
@@ -226,7 +236,6 @@ struct InoreaderDrawerView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .shadow(color: Color.black.opacity(isDark ? 0.45 : 0.16), radius: 22, x: 6, y: 0)
         .sheet(isPresented: $showAddFeed) { AddFeedSheet() }
         .sheet(isPresented: $showReadingHeatmap) { ReadingHeatmapSheet() }
         .sheet(item: $manageGroupTarget) { ManageGroupSheet(target: $0) }
@@ -292,11 +301,16 @@ struct InoreaderDrawerView: View {
         .onChange(of: expandedActionFeedURL) { _, newValue in
             gestureGate?.hasExpandedActions = (newValue != nil)
         }
+        .task(id: "\(profileID)|\(feeds.count)|\(sync.isRefreshing)") {
+            refreshDrawerStats()
+        }
     }
 
     private var drawerBackground: some View {
-        (surfaceStyle == .solid ? drawerFill : drawerFill.opacity(isDark ? 0.96 : 0.94))
+        Rectangle()
+            .fill(surfaceStyle == .solid ? drawerFill : drawerFill.opacity(isDark ? 0.96 : 0.94))
             .ignoresSafeArea()
+            .shadow(color: Color.black.opacity(isDark ? 0.45 : 0.16), radius: 22, x: 6, y: 0)
     }
 
     private var profileHeader: some View {
@@ -401,7 +415,7 @@ struct InoreaderDrawerView: View {
             smartStreamRow(title: "All Articles", systemImage: "newspaper", count: stats.unreadCount, item: .all)
             smartStreamRow(title: "Unread", systemImage: "circle.inset.filled", count: stats.unreadCount, item: .unread)
             smartStreamRow(title: "Today", systemImage: "sun.max", count: stats.todayCount, item: .today)
-            smartStreamRow(title: "Bookmarks", systemImage: "bookmark.fill", count: bookmarks.count, item: .saved)
+            smartStreamRow(title: "Bookmarks", systemImage: "bookmark.fill", count: stats.bookmarkCount, item: .saved)
             drawerUtilityRow(title: "Library", systemImage: "square.grid.2x2", badgeCount: 0, badgeAccent: accent.color) {
                 closeAndRun { onSelectTab("library") }
             }
@@ -565,6 +579,7 @@ struct InoreaderDrawerView: View {
         }
     }
 
+    @ViewBuilder
     private func folderAccordion(
         folder: String,
         folderIndex: Int,
@@ -578,8 +593,7 @@ struct InoreaderDrawerView: View {
         let isCollapsed = collapsedFolders.contains(folder)
         let isFolderSelected = selection == .folder(folder)
 
-        return VStack(spacing: 0) {
-            HStack(spacing: 0) {
+        HStack(spacing: 0) {
                 Rectangle()
                     .fill(isFolderSelected ? accent.color : Color.clear)
                     .frame(width: 4)
@@ -743,7 +757,6 @@ struct InoreaderDrawerView: View {
 
             Divider()
                 .opacity(isDark ? 0.28 : 0.45)
-        }
     }
 
     private func feedRow(
@@ -969,10 +982,18 @@ struct InoreaderDrawerView: View {
 
     private func selectAndClose(_ item: WorkspaceSidebarItem) {
         expandedActionFeedURL = nil
-        selection = item
-        onSelectTab("stream")
-        withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
+        let shouldSwitch = (selection != item)
+        withAnimation(.snappy(duration: 0.22)) {
             isPresented = false
+        }
+        if shouldSwitch {
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(120))
+                selection = item
+                onSelectTab("stream")
+            }
+        } else {
+            onSelectTab("stream")
         }
     }
 
@@ -998,6 +1019,7 @@ struct InoreaderDrawerView: View {
             modelContext.delete(feed)
             try? modelContext.save()
         }
+        refreshDrawerStats()
         showToast("Unfollowed \(feedTitle)")
     }
 
@@ -1155,10 +1177,12 @@ private struct DrawerFeedRowView<MenuContent: View, TrayContent: View>: View {
                     ) else {
                         return
                     }
-                    state = CGFloat(offset)
-                    Task { @MainActor in
-                        gestureGate?.isRowSwipeActive = true
+                    if state == 0 {
+                        Task { @MainActor in
+                            gestureGate?.isRowSwipeActive = true
+                        }
                     }
+                    state = CGFloat(offset)
                 }
                 .onEnded { value in
                     let dx = Double(value.translation.width)
