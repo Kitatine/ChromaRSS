@@ -833,24 +833,27 @@ struct InoreaderDrawerView: View {
             }
             .contentShape(Rectangle())
             .simultaneousGesture(
-                DragGesture(minimumDistance: 10, coordinateSpace: .local)
+                DragGesture(minimumDistance: 22, coordinateSpace: .local)
                     .onChanged { value in
                         let dx = value.translation.width
                         let dy = value.translation.height
-                        guard abs(dx) > abs(dy) * 1.3 else { return }
+                        guard abs(dx) > 22, abs(dx) > abs(dy) * 2.0, abs(dy) < 36 else { return }
                         isRowSwipeActive.wrappedValue = true
                         suppressRowTapUntil = Date().addingTimeInterval(0.45)
                         draggingFeedURL = rowKey
-                        dragFeedOffset = dx > 0 ? min(56, dx * 0.65) : max(-56, dx * 0.65)
+                        let effective = abs(dx) - 22
+                        dragFeedOffset = dx > 0 ? min(52, effective * 0.55) : max(-52, -effective * 0.55)
                     }
                     .onEnded { value in
                         let dx = value.translation.width
                         let dy = value.translation.height
-                        let isHorizontal = abs(dx) > abs(dy) * 1.3
+                        let isHorizontal = abs(dx) > abs(dy) * 2.0 && abs(dy) < 48
+                        let wasOpen = (expandedActionFeedURL == rowKey)
+                        let commitDistance: CGFloat = wasOpen ? 52 : 72
                         withAnimation(.snappy(duration: 0.24)) {
-                            if isHorizontal && abs(dx) > 32 {
+                            if isHorizontal && abs(dx) >= commitDistance {
                                 suppressRowTapUntil = Date().addingTimeInterval(0.45)
-                                expandedActionFeedURL = (expandedActionFeedURL == rowKey) ? nil : rowKey
+                                expandedActionFeedURL = wasOpen ? nil : rowKey
                             }
                             dragFeedOffset = 0
                             draggingFeedURL = nil
