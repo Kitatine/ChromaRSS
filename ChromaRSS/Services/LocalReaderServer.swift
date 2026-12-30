@@ -506,7 +506,16 @@ enum ArticleContentFetcher {
         await fetchExtractedArticle(from: url)?.contentHTML
     }
 
-    static func fetchExtractedArticle(from url: URL) async -> ExtractedWebArticle? {
+    static func fetchExtractedArticle(from url: URL, forceWebSession: Bool = false) async -> ExtractedWebArticle? {
+        let domainUsesSession = await SiteAuthSessionManager.shared.usesWebSession(for: url)
+        let preferWebSession = forceWebSession || domainUsesSession
+        if preferWebSession,
+           let rendered = await SiteAuthSessionManager.shared.fetchRenderedHTMLWithWebSession(from: url),
+           let extracted = await extractFromHTML(rendered.html, finalURL: rendered.finalURL, engineSuffix: "-auth") {
+            return extracted
+        }
+
+        let cookieHeader = await SiteAuthSessionManager.shared.cookieHeader(for: url)
         var req = URLRequest(url: url)
         req.timeoutInterval = 12
         req.assumesHTTP3Capable = false
@@ -514,16 +523,50 @@ enum ArticleContentFetcher {
             "Mozilla/5.0 (iPhone; CPU iPhone OS 18_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.4 Mobile/15E148 Safari/604.1",
             forHTTPHeaderField: "User-Agent"
         )
-        guard let (data, resp) = try? await URLSession.shared.data(for: req) else { return nil }
-        if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            return nil
+        if let cookieHeader {
+            req.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
         }
-        let html = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? String(decoding: data, as: UTF8.self)
-        guard !html.isEmpty else { return nil }
 
-        let finalURL = resp.url ?? url
+        var urlSessionExtracted: ExtractedWebArticle?
+        if let (data, resp) = try? await URLSession.shared.data(for: req) {
+            let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? 200
+            if (200..<300).contains(statusCode) {
+                let html = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? String(decoding: data, as: UTF8.self)
+                if !html.isEmpty {
+                    urlSessionExtracted = await extractFromHTML(html, finalURL: resp.url ?? url, engineSuffix: "")
+                }
+            }
+        }
+
+        let plainLength = urlSessionExtracted.map {
+            HTMLTextExtractor.plainText(from: $0.contentHTML, maxLength: 0).count
+        } ?? 0
+
+        if !preferWebSession,
+           plainLength < 260,
+           await SiteAuthSessionManager.shared.hasStoredCookies(for: url),
+           let rendered = await SiteAuthSessionManager.shared.fetchRenderedHTMLWithWebSession(from: url),
+           let webSessionExtracted = await extractFromHTML(rendered.html, finalURL: rendered.finalURL, engineSuffix: "-auth") {
+            return webSessionExtracted
+        }
+
+        return urlSessionExtracted
+    }
+
+    private static func extractFromHTML(_ html: String, finalURL: URL, engineSuffix: String) async -> ExtractedWebArticle? {
         if let extracted = await DefuddleExtractor.shared.extract(rawHTML: html, pageURL: finalURL) {
-            return extracted
+            if engineSuffix.isEmpty {
+                return extracted
+            }
+            return ExtractedWebArticle(
+                title: extracted.title,
+                author: extracted.author,
+                published: extracted.published,
+                contentHTML: extracted.contentHTML,
+                wordCount: extracted.wordCount,
+                domain: extracted.domain,
+                engine: extracted.engine + engineSuffix
+            )
         }
 
         guard let fallbackHTML = extractFallbackHTML(from: html) else { return nil }
@@ -535,7 +578,7 @@ enum ArticleContentFetcher {
             contentHTML: fallbackHTML,
             wordCount: words,
             domain: finalURL.host,
-            engine: "fallback"
+            engine: "fallback" + engineSuffix
         )
     }
 

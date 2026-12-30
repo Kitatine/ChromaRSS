@@ -87,12 +87,16 @@ public enum FeedDiscovery {
         return found
     }
 
-    public static func fetch(url: URL, session: URLSession = .shared) async throws -> (Data, URLResponse) {
+    public static func fetch(
+        url: URL,
+        extraHeaders: [String: String] = [:],
+        session: URLSession = .shared
+    ) async throws -> (Data, URLResponse) {
         let retryCodes: Set<Int> = [403, 406, 429]
-        let (data, response) = try await performFetch(url: url, userAgent: userAgent, session: session)
+        let (data, response) = try await performFetch(url: url, userAgent: userAgent, extraHeaders: extraHeaders, session: session)
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             if retryCodes.contains(http.statusCode) {
-                let (retryData, retryResponse) = try await performFetch(url: url, userAgent: botUserAgent, session: session)
+                let (retryData, retryResponse) = try await performFetch(url: url, userAgent: botUserAgent, extraHeaders: extraHeaders, session: session)
                 if let retryHTTP = retryResponse as? HTTPURLResponse, !(200..<300).contains(retryHTTP.statusCode) {
                     throw FeedDiscoveryError.httpStatus(retryHTTP.statusCode)
                 }
@@ -103,28 +107,41 @@ public enum FeedDiscovery {
         return (data, response)
     }
 
-    private static func performFetch(url: URL, userAgent: String, session: URLSession) async throws -> (Data, URLResponse) {
+    private static func performFetch(
+        url: URL,
+        userAgent: String,
+        extraHeaders: [String: String] = [:],
+        session: URLSession
+    ) async throws -> (Data, URLResponse) {
         var req = URLRequest(url: url)
         req.timeoutInterval = 12
         req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         req.setValue("application/rss+xml, application/atom+xml, application/feed+json, application/xml, text/xml, text/html;q=0.8, */*;q=0.5", forHTTPHeaderField: "Accept")
+        for (header, value) in extraHeaders {
+            req.setValue(value, forHTTPHeaderField: header)
+        }
         return try await session.data(for: req)
     }
 
-    public static func fetchFeed(at url: URL, session: URLSession = .shared) async throws -> ParsedFeed {
-        let (data, response) = try await fetch(url: url, session: session)
+    public static func fetchFeed(
+        at url: URL,
+        extraHeaders: [String: String] = [:],
+        session: URLSession = .shared
+    ) async throws -> ParsedFeed {
+        let (data, response) = try await fetch(url: url, extraHeaders: extraHeaders, session: session)
         return try FeedParser.parse(data: data, baseURL: response.url ?? url)
     }
 
     public static func fetchFeed(
         feedURLString: String,
         rssHubInstanceURL: String = RSSHubResolver.defaultInstanceURL,
+        extraHeaders: [String: String] = [:],
         session: URLSession = .shared
     ) async throws -> ParsedFeed {
         guard let url = RSSHubResolver.resolveFetchURL(for: feedURLString, instanceBaseURL: rssHubInstanceURL) else {
             throw FeedDiscoveryError.invalidURL
         }
-        return try await fetchFeed(at: url, session: session)
+        return try await fetchFeed(at: url, extraHeaders: extraHeaders, session: session)
     }
 
     public static func resolveFeed(

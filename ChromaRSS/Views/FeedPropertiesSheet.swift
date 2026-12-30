@@ -40,6 +40,19 @@ struct FeedPropertiesSheet: View {
     @State private var isRefreshing = false
     @State private var confirmUnfollow = false
     @State private var hasLoaded = false
+    @State private var hasStoredSiteSession = false
+    @State private var useWebSessionForFeed = false
+    @State private var showSiteLoginSheet = false
+
+    private var siteAuthURL: URL? {
+        [feed.siteURL?.nilIfEmpty, feed.feedURL]
+            .compactMap { $0 }
+            .compactMap(URL.init(string:))
+            .first {
+                let s = $0.scheme?.lowercased()
+                return s == "http" || s == "https"
+            }
+    }
 
     private var existingFolders: [String] {
         FeedGrouping.existingFolderNames(from: allFeeds)
@@ -55,6 +68,7 @@ struct FeedPropertiesSheet: View {
                 VStack(alignment: .leading, spacing: ChromaSpacing.l) {
                     identityCard
                     rssInfoCard
+                    siteAuthCard
                     actionsCard
                 }
                 .padding(ChromaSpacing.m)
@@ -98,6 +112,17 @@ struct FeedPropertiesSheet: View {
                 selectedFolder = feed.folderName?.nilIfEmpty
                 preferExtensionBrowser = feed.preferExtensionBrowser
                 isPinned = profileManager.isFeedPinned(feed.feedURL)
+            }
+            .task {
+                await refreshAuthState()
+            }
+            .sheet(isPresented: $showSiteLoginSheet) {
+                if let url = siteAuthURL {
+                    SiteLoginSheet(siteURL: url, siteTitle: feed.title) {
+                        useWebSessionForFeed = true
+                        Task { await refreshAuthState() }
+                    }
+                }
             }
         }
         #if os(macOS)
@@ -270,6 +295,78 @@ struct FeedPropertiesSheet: View {
         .padding(.horizontal, ChromaSpacing.s)
         .padding(.vertical, 8)
         .background(theme.elevatedColor.opacity(0.6), in: RoundedRectangle(cornerRadius: ChromaRadius.m))
+    }
+
+    @ViewBuilder
+    private var siteAuthCard: some View {
+        if let targetURL = siteAuthURL {
+            VStack(alignment: .leading, spacing: ChromaSpacing.s) {
+                HStack {
+                    Label("Site Login & Full Text", systemImage: "person.badge.key.fill")
+                        .font(.headline)
+                    Spacer()
+                    Text(hasStoredSiteSession || useWebSessionForFeed ? "Session Active" : "Not Signed In")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(hasStoredSiteSession || useWebSessionForFeed ? ChromaPalette.emerald : .secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(
+                            (hasStoredSiteSession || useWebSessionForFeed ? ChromaPalette.emerald : Color.secondary).opacity(0.14),
+                            in: Capsule()
+                        )
+                }
+
+                Text("Sign in once to reuse cookies and web login state automatically when extracting paywalled or member-only articles in Native Reader.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                Toggle(isOn: Binding(
+                    get: { useWebSessionForFeed },
+                    set: { newValue in
+                        useWebSessionForFeed = newValue
+                        SiteAuthSessionManager.shared.setUsesWebSession(newValue, for: targetURL)
+                    }
+                )) {
+                    Text("Use Web Session for Full Text")
+                        .font(.subheadline.weight(.medium))
+                }
+                .tint(accent.color)
+
+                Button {
+                    showSiteLoginSheet = true
+                } label: {
+                    Label(hasStoredSiteSession ? "Manage Site Sign-In…" : "Sign In to Site…", systemImage: "rectangle.and.pencil.and.ellipsis")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+
+                if hasStoredSiteSession || useWebSessionForFeed {
+                    Button(role: .destructive) {
+                        Task {
+                            await SiteAuthSessionManager.shared.clearSession(for: targetURL)
+                            await refreshAuthState()
+                            showCopiedNotice("Cleared site session")
+                        }
+                    } label: {
+                        Label("Sign Out & Clear Site Session", systemImage: "person.crop.circle.badge.xmark")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+            .padding(ChromaSpacing.m)
+            .chromaCardSurface(theme: theme, cornerRadius: ChromaRadius.l)
+        }
+    }
+
+    private func refreshAuthState() async {
+        guard let url = siteAuthURL else {
+            hasStoredSiteSession = false
+            useWebSessionForFeed = false
+            return
+        }
+        useWebSessionForFeed = SiteAuthSessionManager.shared.usesWebSession(for: url)
+        hasStoredSiteSession = await SiteAuthSessionManager.shared.hasStoredCookies(for: url)
     }
 
     private var actionsCard: some View {
