@@ -1,4 +1,5 @@
 import SwiftUI
+import SwiftData
 import WebKit
 import ChromaRSSCore
 
@@ -11,8 +12,21 @@ enum ReaderDisplayMode: Hashable {
 /// and `WKWebExtensionController`, allowing extensions like Immersive Translate to inject
 /// directly into clean typography without a Chrome-style browser shell.
 struct NativeArticleReaderView: View {
-    let article: Article
+    let article: Article?
+    let bookmark: BookmarkItem?
     var isEmbedded: Bool = false
+
+    init(article: Article, isEmbedded: Bool = false) {
+        self.article = article
+        self.bookmark = nil
+        self.isEmbedded = isEmbedded
+    }
+
+    init(bookmark: BookmarkItem, isEmbedded: Bool = false) {
+        self.article = nil
+        self.bookmark = bookmark
+        self.isEmbedded = isEmbedded
+    }
 
     @Environment(ExtensionManager.self) private var manager
     @Environment(AppSettings.self) private var settings
@@ -30,6 +44,37 @@ struct NativeArticleReaderView: View {
     @State private var isTranslationActive = false
     @State private var statusBanner: String?
     @State private var showSiteLogin = false
+    @State private var bookmarkDraft: BookmarkDraft?
+    @State private var editingBookmark: BookmarkItem?
+    @State private var isSavedSnippetExpanded = true
+
+    private var itemUniqueKey: String {
+        if let article { return "article-\(article.uniqueKey)" }
+        if let bookmark { return "bookmark-\(bookmark.id.uuidString)" }
+        return "empty"
+    }
+
+    private var itemTitle: String {
+        article?.title ?? bookmark?.title ?? "Article"
+    }
+
+    private var itemResolvedURL: URL? {
+        article?.resolvedURL ?? bookmark?.resolvedURL
+    }
+
+    private var itemSourceTitle: String {
+        article?.feed?.title ?? bookmark?.sourceName?.nilIfEmpty ?? bookmark?.displayHost ?? "Site"
+    }
+
+    private var itemInitialHTML: String {
+        if let article {
+            return article.contentHTML ?? article.summary ?? ""
+        }
+        if let bookmark {
+            return bookmark.cachedContentHTML ?? bookmark.snippetText ?? ""
+        }
+        return ""
+    }
 
     private var readerBackgroundColor: Color {
         switch settings.readerTheme {
@@ -43,17 +88,24 @@ struct NativeArticleReaderView: View {
     var body: some View {
         let _ = manager.revision
         let activeTab = session?.activeTab
+        let currentSelection = session?.selectedText ?? ""
 
         ZStack(alignment: .top) {
             readerBackgroundColor
                 .ignoresSafeArea()
 
-            if let activeTab {
-                WebViewContainer(webView: activeTab.webView)
-                    .ignoresSafeArea(edges: .bottom)
-            } else {
-                ProgressView("Preparing Reader…")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            VStack(spacing: 0) {
+                if let bookmark, bookmark.isSnippet, let snippet = bookmark.snippetText?.nilIfEmpty {
+                    savedSnippetBanner(bookmark: bookmark, snippet: snippet)
+                }
+
+                if let activeTab {
+                    WebViewContainer(webView: activeTab.webView)
+                        .ignoresSafeArea(edges: .bottom)
+                } else {
+                    ProgressView("Preparing Reader…")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             }
 
             if activeTab?.isExtensionPage == true, let readerURL {
@@ -85,6 +137,32 @@ struct NativeArticleReaderView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
+        .overlay(alignment: .bottom) {
+            if !currentSelection.isEmpty && activeTab?.isExtensionPage != true {
+                Button {
+                    presentSnippetDraft(selectedText: currentSelection)
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "quote.bubble.fill")
+                            .foregroundStyle(accent.color)
+                        Text("Save Snippet")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(accent.color.opacity(0.45), lineWidth: 1)
+                    )
+                    .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
+                }
+                .buttonStyle(.plain)
+                .padding(.bottom, ChromaSpacing.m)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.snappy(duration: 0.2), value: currentSelection.isEmpty)
         .navigationTitle("")
         .chromaInlineTitle()
         #if os(iOS)
@@ -95,14 +173,14 @@ struct NativeArticleReaderView: View {
                 translatePillButton(tab: activeTab)
                 pluginMenuButton(tab: activeTab)
 
-                if article.resolvedURL != nil {
+                if itemResolvedURL != nil {
                     modeToggleButton(tab: activeTab)
                 }
 
                 moreOptionsMenu(tab: activeTab)
             }
         }
-        .task(id: article.uniqueKey) {
+        .task(id: itemUniqueKey) {
             await prepareReader()
         }
         .onDisappear {
@@ -126,11 +204,77 @@ struct NativeArticleReaderView: View {
             applyLiveStyleJS("document.documentElement.style.setProperty('--accent', '\(NativeReaderHTMLBuilder.cssHex(newAccent))');")
         }
         .sheet(isPresented: $showSiteLogin) {
-            if let url = article.resolvedURL {
-                SiteLoginSheet(siteURL: url, siteTitle: article.feed?.title ?? url.host ?? "Site") {
+            if let url = itemResolvedURL {
+                SiteLoginSheet(siteURL: url, siteTitle: itemSourceTitle) {
                     Task { await fetchFullArticleAndReload(force: true) }
                 }
             }
+        }
+        .sheet(item: $bookmarkDraft) { draft in
+            AddBookmarkSheet(draft: draft) { saved in
+                showStatus(saved.isSnippet ? "Snippet saved to Bookmarks" : "Page saved to Bookmarks")
+            }
+        }
+        .sheet(item: $editingBookmark) { item in
+            AddBookmarkSheet(existingBookmark: item) { _ in
+                showStatus("Bookmark updated")
+            }
+        }
+    }
+
+    private func savedSnippetBanner(bookmark: BookmarkItem, snippet: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: ChromaSpacing.xs) {
+                Label("Saved Snippet", systemImage: "quote.opening")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(accent.color)
+
+                if !bookmark.tags.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 5) {
+                            ForEach(bookmark.tags, id: \.self) { tag in
+                                Text("#\(tag)")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(accent.color)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(accent.color.opacity(0.12), in: Capsule())
+                            }
+                        }
+                    }
+                }
+
+                Spacer(minLength: 4)
+
+                Button {
+                    withAnimation(.snappy(duration: 0.2)) {
+                        isSavedSnippetExpanded.toggle()
+                    }
+                } label: {
+                    Image(systemName: isSavedSnippetExpanded ? "chevron.up" : "chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+
+            if isSavedSnippetExpanded {
+                HStack(alignment: .top, spacing: ChromaSpacing.xs) {
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(accent.color)
+                        .frame(width: 3)
+                    Text("“\(snippet)”")
+                        .font(.caption)
+                        .foregroundStyle(.primary)
+                        .lineLimit(4)
+                }
+            }
+        }
+        .padding(.horizontal, ChromaSpacing.m)
+        .padding(.vertical, ChromaSpacing.xs)
+        .background(.ultraThinMaterial)
+        .overlay(alignment: .bottom) {
+            Divider().opacity(0.45)
         }
     }
 
@@ -275,7 +419,7 @@ struct NativeArticleReaderView: View {
                 }
             }
 
-            if mode == .nativeReader, article.resolvedURL != nil {
+            if mode == .nativeReader, itemResolvedURL != nil {
                 Button {
                     Task { await fetchFullArticleAndReload(force: true) }
                 } label: {
@@ -287,19 +431,39 @@ struct NativeArticleReaderView: View {
             Divider()
 
             Button {
-                article.isStarred.toggle()
+                presentPageBookmarkDraft()
             } label: {
-                Label(article.isStarred ? "Remove Bookmark" : "Bookmark Article",
-                      systemImage: article.isStarred ? "bookmark.slash" : "bookmark")
+                Label("Bookmark Page with Tags…", systemImage: "bookmark.badge.plus")
             }
 
-            if let url = article.resolvedURL {
+            Button {
+                Task { await captureAndPresentSnippetDraft(tab: tab) }
+            } label: {
+                Label("Save Selected Snippet…", systemImage: "text.quote")
+            }
+
+            if let bookmark {
+                Button {
+                    editingBookmark = bookmark
+                } label: {
+                    Label("Edit Tags & Note…", systemImage: "tag")
+                }
+            } else if let article {
+                Button {
+                    article.isStarred.toggle()
+                } label: {
+                    Label(article.isStarred ? "Remove Star" : "Quick Star",
+                          systemImage: article.isStarred ? "star.slash" : "star")
+                }
+            }
+
+            if let url = itemResolvedURL {
                 Button {
                     showSiteLogin = true
                 } label: {
                     Label("Sign In for Full Article…", systemImage: "person.badge.key.fill")
                 }
-                ShareLink(item: url, subject: Text(article.title)) {
+                ShareLink(item: url, subject: Text(itemTitle)) {
                     Label("Share Article", systemImage: "square.and.arrow.up")
                 }
                 Button {
@@ -316,13 +480,62 @@ struct NativeArticleReaderView: View {
 
     // MARK: Lifecycle & Extension Wiring
 
+    private func buildHTMLForCurrentItem(
+        bodyHTML: String,
+        titleOverride: String? = nil,
+        authorOverride: String? = nil,
+        baseURLOverride: URL? = nil
+    ) -> String {
+        if let article {
+            return NativeReaderHTMLBuilder.buildHTML(
+                article: article,
+                bodyHTML: bodyHTML,
+                theme: settings.readerTheme,
+                headlineDesign: settings.headlineDesign,
+                accent: settings.accentStyle,
+                fontScale: settings.readerFontScale,
+                titleOverride: titleOverride,
+                authorOverride: authorOverride,
+                baseURLOverride: baseURLOverride
+            )
+        }
+        if let bookmark {
+            return NativeReaderHTMLBuilder.buildHTML(
+                bookmark: bookmark,
+                bodyHTML: bodyHTML,
+                theme: settings.readerTheme,
+                headlineDesign: settings.headlineDesign,
+                accent: settings.accentStyle,
+                fontScale: settings.readerFontScale,
+                titleOverride: titleOverride,
+                authorOverride: authorOverride,
+                baseURLOverride: baseURLOverride
+            )
+        }
+        return NativeReaderHTMLBuilder.buildHTML(
+            title: titleOverride ?? "Article",
+            sourceTitle: itemSourceTitle,
+            folderName: nil,
+            author: authorOverride,
+            publishedAt: nil,
+            summary: nil,
+            imageURL: nil,
+            baseURL: baseURLOverride,
+            bodyHTML: bodyHTML,
+            theme: settings.readerTheme,
+            headlineDesign: settings.headlineDesign,
+            accent: settings.accentStyle,
+            fontScale: settings.readerFontScale
+        )
+    }
+
     private func prepareReader() async {
         hasTriggeredAutoTranslate = false
         isTranslationActive = false
         mode = .nativeReader
-        activeBodyHTML = article.contentHTML ?? article.summary ?? ""
+        activeBodyHTML = itemInitialHTML
 
-        let slug = article.uniqueKey
+        let slug = itemUniqueKey
             .data(using: .utf8)?
             .base64EncodedString()
             .replacingOccurrences(of: "/", with: "_")
@@ -330,14 +543,7 @@ struct NativeArticleReaderView: View {
             .replacingOccurrences(of: "=", with: "")
             .prefix(24) ?? "article"
 
-        let initialHTML = NativeReaderHTMLBuilder.buildHTML(
-            article: article,
-            bodyHTML: activeBodyHTML,
-            theme: settings.readerTheme,
-            headlineDesign: settings.headlineDesign,
-            accent: settings.accentStyle,
-            fontScale: settings.readerFontScale
-        )
+        let initialHTML = buildHTMLForCurrentItem(bodyHTML: activeBodyHTML)
 
         guard let localURL = try? await LocalReaderServer.shared.publish(html: initialHTML, slug: String(slug)) else {
             return
@@ -354,13 +560,13 @@ struct NativeArticleReaderView: View {
         configureWebViewAppearance(session?.activeTab?.webView)
 
         let plainCount = HTMLTextExtractor.plainText(from: activeBodyHTML, maxLength: 0).count
-        if plainCount < 360, article.resolvedURL != nil {
+        if plainCount < 360, itemResolvedURL != nil {
             await fetchFullArticleAndReload(force: false)
         }
     }
 
     private func fetchFullArticleAndReload(force: Bool) async {
-        guard let url = article.resolvedURL, !isFetchingFullText else { return }
+        guard let url = itemResolvedURL, !isFetchingFullText else { return }
         isFetchingFullText = true
         defer { isFetchingFullText = false }
 
@@ -370,14 +576,7 @@ struct NativeArticleReaderView: View {
             guard force || fetchedPlain > currentPlain + 140 else { return }
 
             activeBodyHTML = extracted.contentHTML
-            let updatedHTML = NativeReaderHTMLBuilder.buildHTML(
-                article: article,
-                bodyHTML: extracted.contentHTML,
-                theme: settings.readerTheme,
-                headlineDesign: settings.headlineDesign,
-                accent: settings.accentStyle,
-                fontScale: settings.readerFontScale
-            )
+            let updatedHTML = buildHTMLForCurrentItem(bodyHTML: extracted.contentHTML)
             if let existingSlug = readerURL?.lastPathComponent, mode == .nativeReader {
                 let banner: String
                 switch extracted.engine {
@@ -405,13 +604,8 @@ struct NativeArticleReaderView: View {
             return
         }
 
-        let html = NativeReaderHTMLBuilder.buildHTML(
-            article: article,
+        let html = buildHTMLForCurrentItem(
             bodyHTML: extracted.contentHTML,
-            theme: settings.readerTheme,
-            headlineDesign: settings.headlineDesign,
-            accent: settings.accentStyle,
-            fontScale: settings.readerFontScale,
             titleOverride: extracted.title ?? url.host,
             authorOverride: extracted.author,
             baseURLOverride: url
@@ -444,19 +638,65 @@ struct NativeArticleReaderView: View {
 
     private func switchDisplayMode(tab: BrowserTabAdapter?) {
         if mode == .nativeReader {
-            guard let webURL = article.resolvedURL else { return }
+            guard let webURL = itemResolvedURL else { return }
             mode = .webPage
             tab?.load(webURL)
         } else {
             if let currentURL = tab?.url,
                currentURL.host != "127.0.0.1",
-               isDifferentArticlePage(currentURL, from: article.resolvedURL) {
+               isDifferentArticlePage(currentURL, from: itemResolvedURL) {
                 Task { await openWebpageInReader(url: currentURL, tab: tab) }
             } else if let localURL = readerURL {
                 mode = .nativeReader
                 tab?.load(localURL)
             }
         }
+    }
+
+    private func presentPageBookmarkDraft() {
+        let activeTab = session?.activeTab
+        let currentWebURL = activeTab?.url?.host != "127.0.0.1" ? activeTab?.url : nil
+        let targetURL = (currentWebURL ?? itemResolvedURL)?.absoluteString ?? bookmark?.url ?? article?.link ?? ""
+        let targetTitle = (currentWebURL != nil ? activeTab?.title.nilIfEmpty : nil) ?? itemTitle
+        bookmarkDraft = BookmarkDraft(
+            url: targetURL,
+            title: targetTitle,
+            sourceName: itemSourceTitle,
+            imageURL: article?.imageURL ?? bookmark?.imageURL,
+            cachedContentHTML: activeBodyHTML.nilIfEmpty ?? itemInitialHTML.nilIfEmpty,
+            isSnippetMode: false,
+            linkedArticle: article
+        )
+    }
+
+    private func captureAndPresentSnippetDraft(tab: BrowserTabAdapter?) async {
+        var resolvedSelection = session?.selectedText ?? ""
+        if let webView = tab?.webView {
+            if let raw = try? await webView.evaluateJavaScript("window.getSelection()?.toString()?.trim() || ''") as? String {
+                let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !cleaned.isEmpty {
+                    resolvedSelection = cleaned
+                }
+            }
+        }
+        presentSnippetDraft(selectedText: resolvedSelection)
+    }
+
+    private func presentSnippetDraft(selectedText: String) {
+        let activeTab = session?.activeTab
+        let currentWebURL = activeTab?.url?.host != "127.0.0.1" ? activeTab?.url : nil
+        let targetURL = (currentWebURL ?? itemResolvedURL)?.absoluteString ?? bookmark?.url ?? article?.link ?? ""
+        let targetTitle = (currentWebURL != nil ? activeTab?.title.nilIfEmpty : nil) ?? itemTitle
+        bookmarkDraft = BookmarkDraft(
+            url: targetURL,
+            title: targetTitle,
+            sourceName: itemSourceTitle,
+            snippetText: selectedText,
+            imageURL: article?.imageURL ?? bookmark?.imageURL,
+            cachedContentHTML: activeBodyHTML.nilIfEmpty ?? itemInitialHTML.nilIfEmpty,
+            isSnippetMode: true,
+            linkedArticle: article
+        )
     }
 
     private func isDifferentArticlePage(_ current: URL, from original: URL?) -> Bool {

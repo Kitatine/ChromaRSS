@@ -26,9 +26,11 @@ struct InoreaderWorkspaceView: View {
 
     @Query(sort: \Feed.title) private var feeds: [Feed]
     @Query(sort: \Article.sortDate, order: .reverse) private var allArticles: [Article]
+    @Query(sort: \BookmarkItem.createdAt, order: .reverse) private var bookmarks: [BookmarkItem]
 
     @State private var selection: WorkspaceSidebarItem? = .unread
     @State private var selectedArticle: Article?
+    @State private var selectedBookmark: BookmarkItem?
     @State private var showAddFeed = false
     @State private var manageGroupTarget: ManageGroupTarget?
     @State private var propertiesFeed: Feed?
@@ -89,7 +91,6 @@ struct InoreaderWorkspaceView: View {
     private var sidebar: some View {
         let unreadCount = allArticles.filter { !$0.isRead }.count
         let todayCount = allArticles.filter { Calendar.current.isDateInToday($0.sortDate) }.count
-        let savedCount = allArticles.filter(\.isStarred).count
         let groups = Dictionary(grouping: feeds) { FeedGrouping.folderName(for: $0) }
 
         return List(selection: $selection) {
@@ -100,7 +101,7 @@ struct InoreaderWorkspaceView: View {
                     .tag(WorkspaceSidebarItem.today)
                 sidebarBadgeRow(title: "All Articles", systemImage: "tray.full.fill", tint: ChromaPalette.plum, count: allArticles.count)
                     .tag(WorkspaceSidebarItem.all)
-                sidebarBadgeRow(title: "Saved", systemImage: "bookmark.fill", tint: ChromaPalette.starAmber, count: savedCount)
+                sidebarBadgeRow(title: "Bookmarks", systemImage: "bookmark.fill", tint: ChromaPalette.starAmber, count: bookmarks.count)
                     .tag(WorkspaceSidebarItem.saved)
             }
 
@@ -363,7 +364,14 @@ struct InoreaderWorkspaceView: View {
             .background(.bar)
         }
         .onChange(of: selection) { _, newValue in
+            if newValue != .saved {
+                selectedBookmark = nil
+            }
             switch newValue {
+            case .saved:
+                if selectedBookmark == nil {
+                    selectedBookmark = bookmarks.first
+                }
             case .extensions, .settings:
                 selectedArticle = nil
             case .feed(let url):
@@ -427,7 +435,7 @@ struct InoreaderWorkspaceView: View {
             case .all:
                 ArticleListView(scope: .all, title: "All Articles", selectedArticle: $selectedArticle, showEmptyStarterButton: true)
             case .saved:
-                ArticleListView(scope: .starred, title: "Saved", selectedArticle: $selectedArticle)
+                BookmarksView(selectedBookmark: $selectedBookmark)
             case .folder(let name):
                 ArticleListView(scope: .folder(name), title: name, selectedArticle: $selectedArticle)
             case .feed(let url):
@@ -451,6 +459,18 @@ struct InoreaderWorkspaceView: View {
                 description: Text("Install Immersive Translate or any .crx/.zip plugin on the left, then select an article from any feed to read with it.")
             )
             .chromaCanvasBackground()
+        } else if selection == .saved {
+            if let bm = selectedBookmark {
+                NativeArticleReaderView(bookmark: bm, isEmbedded: true)
+                    .id(bm.id)
+            } else {
+                ContentUnavailableView(
+                    "Select a Bookmark",
+                    systemImage: "bookmark.fill",
+                    description: Text("Choose a saved page or snippet, or click + to add a URL with custom tags.")
+                )
+                .chromaCanvasBackground()
+            }
         } else if let article = selectedArticle {
             NativeArticleReaderView(article: article, isEmbedded: true)
                 .id(article.uniqueKey)

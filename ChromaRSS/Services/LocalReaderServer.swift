@@ -131,30 +131,90 @@ enum NativeReaderHTMLBuilder {
         authorOverride: String? = nil,
         baseURLOverride: URL? = nil
     ) -> String {
-        let displayTitle = titleOverride?.nilIfEmpty ?? article.title
-        let escapedTitle = escapeHTML(displayTitle)
-        let feedTitle = escapeHTML(article.feed?.title ?? "Article")
-        let folderName = article.feed?.folderName?.nilIfEmpty.map(escapeHTML)
-        let author = (authorOverride?.nilIfEmpty ?? article.author?.nilIfEmpty).map(escapeHTML)
+        buildHTML(
+            title: titleOverride?.nilIfEmpty ?? article.title,
+            sourceTitle: article.feed?.title ?? "Article",
+            folderName: article.feed?.folderName?.nilIfEmpty,
+            author: authorOverride?.nilIfEmpty ?? article.author?.nilIfEmpty,
+            publishedAt: titleOverride == nil ? article.publishedAt : nil,
+            summary: article.summary,
+            imageURL: titleOverride == nil ? article.imageURL?.nilIfEmpty : nil,
+            baseURL: baseURLOverride ?? article.resolvedURL,
+            bodyHTML: bodyHTML,
+            theme: theme,
+            headlineDesign: headlineDesign,
+            accent: accent,
+            fontScale: fontScale
+        )
+    }
 
-        let formattedDate: String? = article.publishedAt.map {
+    @MainActor
+    static func buildHTML(
+        bookmark: BookmarkItem,
+        bodyHTML: String,
+        theme: ReaderTheme,
+        headlineDesign: HeadlineDesign,
+        accent: AccentStyle,
+        fontScale: Double,
+        titleOverride: String? = nil,
+        authorOverride: String? = nil,
+        baseURLOverride: URL? = nil
+    ) -> String {
+        buildHTML(
+            title: titleOverride?.nilIfEmpty ?? bookmark.title,
+            sourceTitle: bookmark.sourceName?.nilIfEmpty ?? bookmark.displayHost,
+            folderName: bookmark.isSnippet ? "Snippet Bookmark" : "Bookmark",
+            author: authorOverride?.nilIfEmpty,
+            publishedAt: titleOverride == nil ? bookmark.createdAt : nil,
+            summary: bookmark.snippetText,
+            imageURL: titleOverride == nil ? bookmark.imageURL?.nilIfEmpty : nil,
+            baseURL: baseURLOverride ?? bookmark.resolvedURL,
+            bodyHTML: bodyHTML,
+            theme: theme,
+            headlineDesign: headlineDesign,
+            accent: accent,
+            fontScale: fontScale
+        )
+    }
+
+    @MainActor
+    static func buildHTML(
+        title: String,
+        sourceTitle: String,
+        folderName: String?,
+        author: String?,
+        publishedAt: Date?,
+        summary: String?,
+        imageURL: String?,
+        baseURL: URL?,
+        bodyHTML: String,
+        theme: ReaderTheme,
+        headlineDesign: HeadlineDesign,
+        accent: AccentStyle,
+        fontScale: Double
+    ) -> String {
+        let escapedTitle = escapeHTML(title)
+        let escapedSource = escapeHTML(sourceTitle)
+        let escapedFolder = folderName?.nilIfEmpty.map(escapeHTML)
+        let escapedAuthor = author?.nilIfEmpty.map(escapeHTML)
+
+        let formattedDate: String? = publishedAt.map {
             let df = DateFormatter()
             df.dateStyle = .medium
             df.timeStyle = .short
             return df.string(from: $0)
         }
 
-        let sanitizedBody = prepareBodyHTML(bodyHTML, fallbackSummary: article.summary)
+        let sanitizedBody = prepareBodyHTML(bodyHTML, fallbackSummary: summary)
         let baseTag: String
-        if let resolved = baseURLOverride ?? article.resolvedURL {
-            baseTag = #"<base href="\#(escapeHTML(resolved.absoluteString))">"#
+        if let baseURL {
+            baseTag = #"<base href="\#(escapeHTML(baseURL.absoluteString))">"#
         } else {
             baseTag = ""
         }
 
         let heroImageHTML: String
-        if titleOverride == nil,
-           let imageURL = article.imageURL?.nilIfEmpty,
+        if let imageURL = imageURL?.nilIfEmpty,
            !sanitizedBody.contains(imageURL),
            !sanitizedBody.prefix(700).localizedCaseInsensitiveContains("<img") {
             heroImageHTML = #"<figure class="chroma-hero"><img src="\#(escapeHTML(imageURL))" alt=""></figure>"#
@@ -163,11 +223,11 @@ enum NativeReaderHTMLBuilder {
         }
 
         var metaBits: [String] = []
-        if let author { metaBits.append(author) }
-        if titleOverride == nil, let formattedDate { metaBits.append(escapeHTML(formattedDate)) }
+        if let escapedAuthor { metaBits.append(escapedAuthor) }
+        if let formattedDate { metaBits.append(escapeHTML(formattedDate)) }
         let metaLine = metaBits.joined(separator: " · ")
 
-        let langAttr = inferHTMLLang(title: displayTitle, body: bodyHTML)
+        let langAttr = inferHTMLLang(title: title, body: bodyHTML)
 
         return """
         <!DOCTYPE html>
@@ -409,8 +469,8 @@ enum NativeReaderHTMLBuilder {
         <body>
           <main class="chroma-reader">
             <div class="chroma-source">
-              <span class="chroma-badge">\(feedTitle)</span>
-              \(folderName.map { "<span class=\"chroma-folder\">\($0)</span>" } ?? "")
+              <span class="chroma-badge">\(escapedSource)</span>
+              \(escapedFolder.map { "<span class=\"chroma-folder\">\($0)</span>" } ?? "")
             </div>
             <h1 class="chroma-title">\(escapedTitle)</h1>
             \(metaLine.isEmpty ? "" : "<div class=\"chroma-meta\">\(metaLine)</div>")

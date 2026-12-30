@@ -7,7 +7,7 @@ enum PreviewSampleData {
         let config = ModelConfiguration(isStoredInMemoryOnly: true)
         let container: ModelContainer
         do {
-            container = try ModelContainer(for: Feed.self, Article.self, configurations: config)
+            container = try ModelContainer(for: Feed.self, Article.self, BookmarkItem.self, configurations: config)
         } catch {
             fatalError("Preview ModelContainer failed: \(error)")
         }
@@ -49,6 +49,37 @@ enum PreviewSampleData {
             article.isStarred = item.7
             article.feed = item.0
             context.insert(article)
+        }
+
+        let sampleBookmarks = [
+            BookmarkItem(
+                url: "https://simonwillison.net",
+                title: "Running WebExtensions Inside WKWebView",
+                sourceName: "Simon Willison's Weblog",
+                tags: ["Swift", "WebKit"],
+                cachedContentHTML: "<p>Apple's WKWebExtension APIs allow native apps to load unpacked Manifest V3 extensions.</p>",
+                createdAt: now.addingTimeInterval(-1200)
+            ),
+            BookmarkItem(
+                url: "https://zenn.dev",
+                title: "iOS 18.4 の WKWebExtension で Chrome 拡張機能を動かす",
+                sourceName: "Zenn (日本語)",
+                snippetText: "iOS 18.4 の WKWebExtensionController により、アプリ内の WKWebView 上で Chrome 拡張機能のコンテンツスクリプトをそのまま実行できます。",
+                tags: ["AI", "Swift"],
+                cachedContentHTML: "<p>iOS 18.4 の WKWebExtensionController 解説。</p>",
+                createdAt: now.addingTimeInterval(-2400)
+            ),
+            BookmarkItem(
+                url: "https://developer.apple.com/design/",
+                title: "Human Interface Guidelines — Materials & Liquid Glass",
+                sourceName: "Apple Developer",
+                note: "Reference for subtle vibrancy and hierarchy.",
+                tags: ["Design", "Read Later"],
+                createdAt: now.addingTimeInterval(-5400)
+            )
+        ]
+        for bookmark in sampleBookmarks {
+            context.insert(bookmark)
         }
         return container
     }

@@ -41,6 +41,7 @@ struct ArticleListView: View {
     @State private var selectedGroup: String?
     @State private var selectedFeedURLInGroup: String?
     @State private var manageGroupTarget: ManageGroupTarget?
+    @State private var bookmarkDraft: BookmarkDraft?
     @State private var hasAppliedLaunchGroup = false
 
     init(
@@ -325,6 +326,7 @@ struct ArticleListView: View {
         }
         .sheet(isPresented: $showAddFeed) { AddFeedSheet() }
         .sheet(item: $manageGroupTarget) { ManageGroupSheet(target: $0) }
+        .sheet(item: $bookmarkDraft) { AddBookmarkSheet(draft: $0) }
         .chromaBrowserPresentation(item: $browserTarget) { ExtensionBrowserView(target: $0) }
         .navigationDestination(item: $readerArticle) { NativeArticleReaderView(article: $0) }
         .onAppear {
@@ -396,6 +398,19 @@ struct ArticleListView: View {
         } label: {
             Label(article.isRead ? "Mark as Unread" : "Mark as Read",
                   systemImage: article.isRead ? "circle" : "checkmark.circle")
+        }
+        Button {
+            bookmarkDraft = BookmarkDraft(
+                url: article.resolvedURL?.absoluteString ?? article.link,
+                title: article.title,
+                sourceName: article.feed?.title,
+                imageURL: article.imageURL,
+                cachedContentHTML: article.contentHTML ?? article.summary,
+                isSnippetMode: false,
+                linkedArticle: article
+            )
+        } label: {
+            Label("Bookmark with Tags…", systemImage: "bookmark.badge.plus")
         }
         Button {
             article.isStarred.toggle()
