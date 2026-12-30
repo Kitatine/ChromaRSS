@@ -50,6 +50,8 @@ struct ArticleListView: View {
     @State private var quickBookmarkToast: QuickBookmarkToastState?
     @State private var quickBookmarkSuggestedTags: [String] = []
     @State private var quickBookmarkToastTask: Task<Void, Never>?
+    @State private var undoMarkReadKeys: [String] = []
+    @State private var undoMarkReadTask: Task<Void, Never>?
     @State private var showReadingHeatmap = false
     @State private var hasAppliedLaunchGroup = false
 
@@ -292,7 +294,11 @@ struct ArticleListView: View {
             }
 
             if !scoped.isEmpty {
-                FilterPillBar(selection: $filter, unreadCount: unreadCount)
+                FilterPillBar(
+                    selection: $filter,
+                    unreadCount: unreadCount,
+                    onMarkAllRead: markAllScopedAsRead
+                )
             }
 
             SyncErrorBannerHost()
@@ -452,8 +458,7 @@ struct ArticleListView: View {
                     }
                     Divider()
                     Button {
-                        let startOfToday = Calendar.current.startOfDay(for: Date())
-                        for article in computeScopedArticles(startOfToday: startOfToday) { article.isRead = true }
+                        markAllScopedAsRead()
                     } label: {
                         Label("Mark All as Read", systemImage: "checkmark.circle")
                     }
@@ -526,6 +531,28 @@ struct ArticleListView: View {
                     }
                 }
                 .frame(maxWidth: 520)
+                .padding(.horizontal, ChromaSpacing.m)
+                .padding(.bottom, ChromaSpacing.m)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else if !undoMarkReadKeys.isEmpty {
+                HStack(spacing: ChromaSpacing.s) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(ChromaPalette.emerald)
+                    Text("Marked \(undoMarkReadKeys.count) as read")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.white)
+                    Spacer(minLength: 8)
+                    Button("Undo") {
+                        undoLastMarkAllRead()
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(accent.color)
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(Color.black.opacity(0.88), in: Capsule())
+                .frame(maxWidth: 420)
                 .padding(.horizontal, ChromaSpacing.m)
                 .padding(.bottom, ChromaSpacing.m)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -798,6 +825,45 @@ struct ArticleListView: View {
             feedTitle: candidate.feed?.title,
             scopeKey: activeProgressScopeKey
         )
+    }
+
+    private func markAllScopedAsRead() {
+        let startOfToday = Calendar.current.startOfDay(for: Date())
+        let unread = computeScopedArticles(startOfToday: startOfToday).filter { !$0.isRead }
+        guard !unread.isEmpty else { return }
+
+        let keys = unread.map(\.uniqueKey)
+        for article in unread {
+            article.isRead = true
+        }
+        try? modelContext.save()
+
+        undoMarkReadTask?.cancel()
+        withAnimation(.snappy(duration: 0.22)) {
+            undoMarkReadKeys = keys
+        }
+        undoMarkReadTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled else { return }
+            withAnimation(.snappy(duration: 0.2)) {
+                undoMarkReadKeys = []
+            }
+        }
+    }
+
+    private func undoLastMarkAllRead() {
+        undoMarkReadTask?.cancel()
+        undoMarkReadTask = nil
+        let targetKeys = Set(undoMarkReadKeys)
+        if !targetKeys.isEmpty {
+            for article in articles where targetKeys.contains(article.uniqueKey) {
+                article.isRead = false
+            }
+            try? modelContext.save()
+        }
+        withAnimation(.snappy(duration: 0.2)) {
+            undoMarkReadKeys = []
+        }
     }
 
     private func refresh() async {
