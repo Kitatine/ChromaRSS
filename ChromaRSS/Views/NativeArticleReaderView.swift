@@ -48,12 +48,17 @@ struct NativeArticleReaderView: View {
     @State private var showSiteLogin = false
     @State private var bookmarkDraft: BookmarkDraft?
     @State private var editingBookmark: BookmarkItem?
+    @State private var quickBookmarkedItem: BookmarkItem?
     @State private var isSavedSnippetExpanded = true
     @State private var copiedSavedSnippet = false
     @State private var lastRenderedHTML: String = ""
     @State private var loopbackRecoveryAttempts: Int = 0
     @State private var didDisappear = false
     @State private var renderWatchdogTask: Task<Void, Never>?
+    @State private var hasRestoredScrollForCurrentLoad = false
+    @State private var lastScrollY: Double = 0
+    @State private var lastScrollRatio: Double = 0
+    @State private var hasShownResumeToast = false
 
     private var itemUniqueKey: String {
         if let article { return "article-\(article.uniqueKey)" }
@@ -111,11 +116,15 @@ struct NativeArticleReaderView: View {
             }
             .sheet(item: $bookmarkDraft) { draft in
                 AddBookmarkSheet(draft: draft) { saved in
+                    if !saved.isSnippet {
+                        quickBookmarkedItem = saved
+                    }
                     showStatus(saved.isSnippet ? "Snippet saved to Bookmarks" : "Page saved to Bookmarks")
                 }
             }
             .sheet(item: $editingBookmark) { item in
-                AddBookmarkSheet(existingBookmark: item) { _ in
+                AddBookmarkSheet(existingBookmark: item) { saved in
+                    quickBookmarkedItem = saved
                     showStatus("Bookmark updated")
                 }
             }
@@ -145,6 +154,8 @@ struct NativeArticleReaderView: View {
                     modeToggleButton(tab: activeTab)
                 }
 
+                quickBookmarkButton(tab: activeTab)
+
                 moreOptionsMenu(tab: activeTab)
             }
         }
@@ -159,6 +170,7 @@ struct NativeArticleReaderView: View {
         }
         .onDisappear {
             didDisappear = true
+            persistCurrentScrollProgress(flush: true)
             renderWatchdogTask?.cancel()
             renderWatchdogTask = nil
             session?.end()
@@ -171,6 +183,7 @@ struct NativeArticleReaderView: View {
             .onChange(of: activeTab?.isLoading ?? true) { _, isLoading in
                 syncWebViewBackForwardGestures(for: activeTab)
                 guard !isLoading else { return }
+                maybeRestoreReadingProgress(tab: activeTab)
                 maybeRunAutoTranslate(tab: activeTab)
             }
             .onChange(of: activeTab?.isExtensionPage ?? false) { _, _ in
@@ -546,6 +559,38 @@ struct NativeArticleReaderView: View {
         .accessibilityLabel(mode == .nativeReader ? "View Original Webpage" : "Back to Native Reader")
     }
 
+    private var isQuickBookmarked: Bool {
+        bookmark != nil || quickBookmarkedItem != nil || (article?.isStarred ?? false)
+    }
+
+    private func quickBookmarkButton(tab: BrowserTabAdapter?) -> some View {
+        let bookmarked = isQuickBookmarked
+        return Button {
+            handleQuickBookmarkTap()
+        } label: {
+            Image(systemName: bookmarked ? "bookmark.fill" : "bookmark")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(bookmarked ? ChromaPalette.starAmber : .primary)
+        }
+        .accessibilityLabel(bookmarked ? "Edit or Remove Bookmark" : "Quick Bookmark")
+    }
+
+    private func handleQuickBookmarkTap() {
+        if let bookmark {
+            editingBookmark = bookmark
+            return
+        }
+        guard let article else { return }
+        let cachedHTML = activeBodyHTML.nilIfEmpty ?? itemInitialHTML.nilIfEmpty
+        let result = QuickBookmarkHelper.toggleQuickBookmark(
+            for: article,
+            cachedHTMLOverride: cachedHTML,
+            in: modelContext
+        )
+        quickBookmarkedItem = result.bookmark
+        showStatus(result.isBookmarked ? "Saved to Bookmarks" : "Removed Bookmark")
+    }
+
     private func moreOptionsMenu(tab: BrowserTabAdapter?) -> some View {
         @Bindable var settings = settings
         return Menu {
@@ -697,7 +742,12 @@ struct NativeArticleReaderView: View {
         isTranslationActive = false
         mode = .nativeReader
         loopbackRecoveryAttempts = 0
+        hasRestoredScrollForCurrentLoad = false
+        lastScrollY = 0
+        lastScrollRatio = 0
+        hasShownResumeToast = false
         activeBodyHTML = itemInitialHTML
+        syncQuickBookmarkedState()
 
         let recordedNewCheckIn: Bool
         if let article {
@@ -737,20 +787,28 @@ struct NativeArticleReaderView: View {
 
         if let localURL = try? await LocalReaderServer.shared.publish(html: initialHTML, slug: slug) {
             readerURL = localURL
+            let activeSession: BrowserSession
             if let existingSession = session {
+                activeSession = existingSession
+                configureSessionCallbacks(activeSession)
                 existingSession.navigateActiveTab(to: localURL)
             } else {
                 let newSession = BrowserSession(manager: manager)
+                configureSessionCallbacks(newSession)
                 session = newSession
+                activeSession = newSession
                 newSession.start(initialURL: localURL)
             }
+            _ = activeSession
         } else {
             // Fall back directly to in-memory HTML so the reader never renders blank if loopback fails.
             readerURL = nil
             if let existingSession = session {
+                configureSessionCallbacks(existingSession)
                 existingSession.loadHTMLString(initialHTML, baseURL: itemResolvedURL)
             } else {
                 let newSession = BrowserSession(manager: manager)
+                configureSessionCallbacks(newSession)
                 session = newSession
                 newSession.start(initialURL: itemResolvedURL ?? URL(string: "about:blank")!)
                 newSession.loadHTMLString(initialHTML, baseURL: itemResolvedURL)
@@ -896,6 +954,7 @@ struct NativeArticleReaderView: View {
         mode = .nativeReader
         hasTriggeredAutoTranslate = false
         isTranslationActive = false
+        hasRestoredScrollForCurrentLoad = false
         if let republishedURL = try? await LocalReaderServer.shared.publish(html: html, slug: slug) {
             readerURL = republishedURL
             tab?.load(republishedURL)
@@ -1042,6 +1101,91 @@ struct NativeArticleReaderView: View {
     private func applyLiveStyleJS(_ script: String) {
         guard mode == .nativeReader, let webView = session?.activeTab?.webView else { return }
         webView.evaluateJavaScript(script)
+    }
+
+    private func syncQuickBookmarkedState() {
+        if let bookmark {
+            quickBookmarkedItem = bookmark
+        } else if let article {
+            let normalizedURL = QuickBookmarkHelper.normalizedURLString(for: article)
+            quickBookmarkedItem = QuickBookmarkHelper.findPageBookmark(for: normalizedURL, in: modelContext)
+        } else {
+            quickBookmarkedItem = nil
+        }
+    }
+
+    private func configureSessionCallbacks(_ targetSession: BrowserSession) {
+        let currentKey = itemUniqueKey
+        targetSession.onSaveSnippetAction = { [weak targetSession] in
+            Task { @MainActor in
+                await captureAndPresentSnippetDraft(tab: targetSession?.activeTab)
+            }
+        }
+        targetSession.onScrollProgress = { y, ratio in
+            guard mode == .nativeReader else { return }
+            lastScrollY = y
+            lastScrollRatio = ratio
+            guard y >= 16 || ratio >= 0.02 else { return }
+            ReadingProgressStore.shared.saveArticle(
+                itemKey: currentKey,
+                scrollY: y,
+                scrollRatio: ratio,
+                retention: settings.readingProgressRetention.timeInterval
+            )
+        }
+    }
+
+    private func persistCurrentScrollProgress(flush: Bool) {
+        guard mode == .nativeReader, (lastScrollY >= 16 || lastScrollRatio >= 0.02) else { return }
+        ReadingProgressStore.shared.saveArticle(
+            itemKey: itemUniqueKey,
+            scrollY: lastScrollY,
+            scrollRatio: lastScrollRatio,
+            retention: settings.readingProgressRetention.timeInterval
+        )
+        if flush {
+            ReadingProgressStore.shared.flushNow()
+        }
+    }
+
+    private func maybeRestoreReadingProgress(tab: BrowserTabAdapter?) {
+        guard mode == .nativeReader,
+              !hasRestoredScrollForCurrentLoad,
+              let tab,
+              let saved = ReadingProgressStore.shared.articleProgress(
+                  for: itemUniqueKey,
+                  retention: settings.readingProgressRetention.timeInterval
+              ),
+              saved.scrollY >= 24 || saved.scrollRatio >= 0.03 else {
+            return
+        }
+
+        hasRestoredScrollForCurrentLoad = true
+        let ratioString = String(format: "%.6f", saved.scrollRatio)
+        let yString = String(format: "%.2f", saved.scrollY)
+        let percent = max(1, min(99, Int(round(saved.scrollRatio * 100))))
+        let snapshotKey = itemUniqueKey
+
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(160))
+            guard mode == .nativeReader, snapshotKey == itemUniqueKey else { return }
+            let js = """
+            (function() {
+              var doc = document.documentElement;
+              var maxScroll = Math.max(0, (doc ? doc.scrollHeight : 0) - window.innerHeight);
+              if (maxScroll <= 0) return false;
+              var target = Math.min(maxScroll, Math.max(0, \(ratioString) * maxScroll));
+              if (target < 12 && \(yString) > 24) { target = Math.min(maxScroll, \(yString)); }
+              window.scrollTo(0, target);
+              return target >= 12;
+            })();
+            """
+            let scrolled = (try? await tab.webView.evaluateJavaScript(js) as? Bool) ?? false
+            if scrolled && !hasShownResumeToast {
+                hasShownResumeToast = true
+                showStatus("Resumed reading · \(percent)%")
+            }
+        }
     }
 
     private func showStatus(_ text: String) {

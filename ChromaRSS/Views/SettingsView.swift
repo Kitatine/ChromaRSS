@@ -88,11 +88,30 @@ struct SettingsView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    Picker("Resume Reading Progress", selection: $settings.readingProgressRetention) {
+                        ForEach(ReadingProgressRetention.allCases) { option in
+                            Text(option.title).tag(option)
+                        }
+                    }
+                    if ReadingProgressStore.shared.hasSavedProgress {
+                        Button(role: .destructive) {
+                            ReadingProgressStore.shared.clearAll()
+                            message = "Cleared saved reading positions."
+                        } label: {
+                            HStack {
+                                Text("Clear Saved Reading Progress")
+                                Spacer()
+                                Text(ReadingProgressStore.shared.entryCountSummary)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                     Toggle("Open articles in extension browser (fallback)", isOn: $settings.defaultOpenInExtensionBrowser)
                 } header: {
                     Text("Reading")
                 } footer: {
-                    Text("Articles open in the Native Immersive Reader with Chrome extensions active inline. Tap Web in the reader bar anytime to view the original webpage.")
+                    Text("Articles open in the Native Immersive Reader with Chrome extensions active inline. Scroll positions and feed resume cards stay lightweight in metadata only and auto-expire after \(settings.readingProgressRetention.title.lowercased()).")
                 }
                 Section {
                     Toggle("Auto-grant extension permissions", isOn: $settings.autoGrantExtensionPermissions)

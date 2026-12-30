@@ -27,11 +27,13 @@ struct ArticleListView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @Environment(\.chromaTheme) private var theme
+    @Environment(\.chromaAccent) private var accent
     @Environment(FeedSyncService.self) private var sync
     @Environment(AppSettings.self) private var settings
     @Environment(ProfileManager.self) private var profileManager
     @Query private var articles: [Article]
     @Query(sort: \Feed.title) private var allFeeds: [Feed]
+    @Query(sort: \BookmarkItem.createdAt, order: .reverse) private var bookmarks: [BookmarkItem]
 
     @State private var search = ""
     @State private var filter: StreamFilter = .all
@@ -42,8 +44,22 @@ struct ArticleListView: View {
     @State private var selectedFeedURLInGroup: String?
     @State private var manageGroupTarget: ManageGroupTarget?
     @State private var bookmarkDraft: BookmarkDraft?
+    @State private var editingQuickBookmark: BookmarkItem?
+    @State private var quickBookmarkToast: QuickBookmarkToastState?
     @State private var showReadingHeatmap = false
     @State private var hasAppliedLaunchGroup = false
+
+    private struct QuickBookmarkToastState: Identifiable {
+        let id = UUID()
+        let message: String
+        let bookmark: BookmarkItem?
+    }
+
+    private struct FeedResumeTarget {
+        let feedProgress: FeedReadingProgress
+        let article: Article
+        let articleProgress: ArticleReadingProgress?
+    }
 
     init(
         scope: Scope,
@@ -136,10 +152,17 @@ struct ArticleListView: View {
     }
 
     var body: some View {
+        let _ = ReadingProgressStore.shared.revision
         let startOfToday = Calendar.current.startOfDay(for: Date())
         let scoped = computeScopedArticles(startOfToday: startOfToday)
         let unreadCount = scoped.reduce(0) { $0 + ($1.isRead ? 0 : 1) }
         let visible = computeVisibleArticles(from: scoped, startOfToday: startOfToday)
+        let bookmarkedURLs = Set(
+            bookmarks
+                .filter { !$0.isSnippet }
+                .map { $0.url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        )
+        let resumeTarget = resolveFeedResumeTarget(visibleArticles: visible)
 
         VStack(spacing: 0) {
             if enableGroupSwitcher && !allFeeds.isEmpty {
@@ -206,22 +229,27 @@ struct ArticleListView: View {
                         .padding(.top, 48)
                 } else {
                     LazyVStack(spacing: settings.streamLayout == .compact ? ChromaSpacing.xs : ChromaSpacing.s) {
+                        if let resumeTarget {
+                            continueReadingBanner(resumeTarget)
+                        }
+
                         ForEach(visible) { article in
+                            let isBookmarked = isArticleBookmarked(article, in: bookmarkedURLs)
                             Group {
                                 if settings.streamLayout == .cards {
                                     HeroCardArticleView(
                                         article: article,
                                         isSelected: selectedArticle?.wrappedValue?.uniqueKey == article.uniqueKey,
+                                        isBookmarked: isBookmarked,
                                         onOpen: { open(article) },
                                         onToggleRead: { toggleReadState(for: article) },
-                                        onToggleStar: { article.isStarred.toggle() }
+                                        onToggleStar: { quickToggleBookmark(for: article) }
                                     )
                                 } else {
-                                    Button { open(article) } label: {
-                                        rowView(for: article)
-                                            .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
+                                    rowView(for: article, isBookmarked: isBookmarked)
+                                        .contentShape(Rectangle())
+                                        .onTapGesture { open(article) }
+                                        .accessibilityAddTraits(.isButton)
                                 }
                             }
                             .contextMenu { articleActions(article) }
@@ -330,8 +358,17 @@ struct ArticleListView: View {
         .sheet(isPresented: $showReadingHeatmap) { ReadingHeatmapSheet() }
         .sheet(item: $manageGroupTarget) { ManageGroupSheet(target: $0) }
         .sheet(item: $bookmarkDraft) { AddBookmarkSheet(draft: $0) }
+        .sheet(item: $editingQuickBookmark) { AddBookmarkSheet(existingBookmark: $0) }
         .chromaBrowserPresentation(item: $browserTarget) { ExtensionBrowserView(target: $0) }
         .navigationDestination(item: $readerArticle) { NativeArticleReaderView(article: $0) }
+        .overlay(alignment: .bottom) {
+            if let toast = quickBookmarkToast {
+                quickBookmarkToastView(toast)
+                    .padding(.horizontal, ChromaSpacing.m)
+                    .padding(.bottom, ChromaSpacing.m)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
         .onAppear {
             guard !hasAppliedLaunchGroup else { return }
             hasAppliedLaunchGroup = true
@@ -343,6 +380,9 @@ struct ArticleListView: View {
             }
             if CommandLine.arguments.contains("--sim-open-heatmap") {
                 showReadingHeatmap = true
+            }
+            if CommandLine.arguments.contains("--sim-seed-progress") {
+                seedSimulatorResumeProgressIfPossible()
             }
             if let readerQuery = AppSettings.launchValue("--sim-open-reader"),
                let match = articles.first(where: {
@@ -380,20 +420,31 @@ struct ArticleListView: View {
     }
 
     @ViewBuilder
-    private func rowView(for article: Article) -> some View {
+    private func rowView(for article: Article, isBookmarked: Bool) -> some View {
         let isSelected = selectedArticle?.wrappedValue?.uniqueKey == article.uniqueKey
         switch settings.streamLayout {
         case .magazine:
-            MagazineArticleRow(article: article, isSelected: isSelected)
+            MagazineArticleRow(
+                article: article,
+                isSelected: isSelected,
+                isBookmarked: isBookmarked,
+                onQuickBookmark: { quickToggleBookmark(for: article) }
+            )
         case .cards:
             HeroCardArticleView(
                 article: article,
                 isSelected: isSelected,
+                isBookmarked: isBookmarked,
                 onToggleRead: { toggleReadState(for: article) },
-                onToggleStar: { article.isStarred.toggle() }
+                onToggleStar: { quickToggleBookmark(for: article) }
             )
         case .compact:
-            CompactArticleRow(article: article, isSelected: isSelected)
+            CompactArticleRow(
+                article: article,
+                isSelected: isSelected,
+                isBookmarked: isBookmarked,
+                onQuickBookmark: { quickToggleBookmark(for: article) }
+            )
         }
     }
 
@@ -531,11 +582,215 @@ struct ArticleListView: View {
     private func open(_ article: Article) {
         article.isRead = true
         ReadingActivityStore.shared.recordRead(itemKey: article.uniqueKey, title: article.title)
+
+        let retention = settings.readingProgressRetention.timeInterval
+        if retention > 0 {
+            ReadingProgressStore.shared.saveFeed(
+                scopeKey: activeProgressScopeKey,
+                articleKey: article.uniqueKey,
+                articleTitle: article.title,
+                feedTitle: article.feed?.title,
+                retention: retention
+            )
+            let feedScopeKey = "feed:\(article.feedURL)"
+            if feedScopeKey != activeProgressScopeKey {
+                ReadingProgressStore.shared.saveFeed(
+                    scopeKey: feedScopeKey,
+                    articleKey: article.uniqueKey,
+                    articleTitle: article.title,
+                    feedTitle: article.feed?.title,
+                    retention: retention
+                )
+            }
+        }
+
         if let selectedArticle {
             selectedArticle.wrappedValue = article
             return
         }
         readerArticle = article
+    }
+
+    private var activeProgressScopeKey: String {
+        if let singleFeed = activeSingleFeed {
+            return "feed:\(singleFeed.feedURL)"
+        }
+        if case .folder(let folderName) = scope {
+            return "folder:\(folderName)"
+        }
+        if enableGroupSwitcher, let group = selectedGroup {
+            return "folder:\(group)"
+        }
+        switch scope {
+        case .all: return "scope:all"
+        case .unread: return "scope:unread"
+        case .starred: return "scope:starred"
+        case .today: return "scope:today"
+        case .folder(let name): return "folder:\(name)"
+        case .feed(let url): return "feed:\(url)"
+        }
+    }
+
+    private func resolveFeedResumeTarget(visibleArticles: [Article]) -> FeedResumeTarget? {
+        let retention = settings.readingProgressRetention.timeInterval
+        guard retention > 0,
+              let feedProgress = ReadingProgressStore.shared.feedProgress(
+                  for: activeProgressScopeKey,
+                  retention: retention
+              ),
+              let matchedArticle = visibleArticles.first(where: { $0.uniqueKey == feedProgress.lastArticleKey }) else {
+            return nil
+        }
+        let articleProgress = ReadingProgressStore.shared.articleProgress(
+            for: "article-\(matchedArticle.uniqueKey)",
+            retention: retention
+        )
+        return FeedResumeTarget(
+            feedProgress: feedProgress,
+            article: matchedArticle,
+            articleProgress: articleProgress
+        )
+    }
+
+    private func continueReadingBanner(_ target: FeedResumeTarget) -> some View {
+        let percentText: String? = {
+            guard let articleProgress = target.articleProgress,
+                  articleProgress.scrollRatio >= 0.03 else {
+                return nil
+            }
+            let pct = max(1, min(99, Int(round(articleProgress.scrollRatio * 100))))
+            return "\(pct)% read"
+        }()
+
+        return HStack(spacing: ChromaSpacing.s) {
+            Image(systemName: "clock.arrow.circlepath")
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(accent.color)
+                .frame(width: 30, height: 30)
+                .background(accent.color.opacity(0.14), in: Circle())
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 4) {
+                    Text("Continue Reading")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(accent.color)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                    if let percentText {
+                        Text("· \(percentText)")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    } else {
+                        Text("· \(target.feedProgress.updatedAt, style: .relative)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                Text(target.article.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 4)
+
+            Button("Resume") {
+                open(target.article)
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 6)
+            .background(accent.color, in: Capsule())
+            .buttonStyle(.plain)
+
+            Button {
+                withAnimation(.snappy(duration: 0.2)) {
+                    ReadingProgressStore.shared.clearFeed(scopeKey: activeProgressScopeKey)
+                }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption2.bold())
+                    .foregroundStyle(.secondary)
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss Continue Reading")
+        }
+        .padding(.horizontal, ChromaSpacing.s)
+        .padding(.vertical, ChromaSpacing.s)
+        .chromaCardSurface(theme: theme, cornerRadius: ChromaRadius.l)
+        .overlay(
+            RoundedRectangle(cornerRadius: ChromaRadius.l)
+                .strokeBorder(accent.color.opacity(0.28), lineWidth: 1)
+        )
+    }
+
+    private func isArticleBookmarked(_ article: Article, in bookmarkedURLs: Set<String>) -> Bool {
+        if article.isStarred { return true }
+        let normalized = QuickBookmarkHelper.normalizedURLString(for: article).lowercased()
+        return !normalized.isEmpty && bookmarkedURLs.contains(normalized)
+    }
+
+    private func quickToggleBookmark(for article: Article) {
+        let result = QuickBookmarkHelper.toggleQuickBookmark(for: article, in: modelContext)
+        let toast = QuickBookmarkToastState(
+            message: result.isBookmarked ? "Saved to Bookmarks" : "Removed Bookmark",
+            bookmark: result.bookmark
+        )
+        withAnimation(.snappy(duration: 0.2)) {
+            quickBookmarkToast = toast
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2.4))
+            if quickBookmarkToast?.id == toast.id {
+                withAnimation(.snappy(duration: 0.2)) {
+                    quickBookmarkToast = nil
+                }
+            }
+        }
+    }
+
+    private func quickBookmarkToastView(_ toast: QuickBookmarkToastState) -> some View {
+        HStack(spacing: ChromaSpacing.s) {
+            Image(systemName: toast.bookmark != nil ? "bookmark.fill" : "bookmark.slash")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(toast.bookmark != nil ? ChromaPalette.starAmber : .secondary)
+            Text(toast.message)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.primary)
+            if let bookmark = toast.bookmark {
+                Spacer(minLength: 4)
+                Button("Add Tags") {
+                    quickBookmarkToast = nil
+                    editingQuickBookmark = bookmark
+                }
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(accent.color, in: Capsule())
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .chromaCardSurface(theme: theme, cornerRadius: ChromaRadius.pill)
+        .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
+    }
+
+    private func seedSimulatorResumeProgressIfPossible() {
+        let startOfToday = Calendar.current.startOfDay(for: Date())
+        let scoped = computeScopedArticles(startOfToday: startOfToday)
+        guard let candidate = scoped.first else { return }
+        ReadingProgressStore.shared.seedDemoProgress(
+            articleKey: candidate.uniqueKey,
+            articleTitle: candidate.title,
+            feedTitle: candidate.feed?.title,
+            scopeKey: activeProgressScopeKey
+        )
     }
 
     private func refresh() async {

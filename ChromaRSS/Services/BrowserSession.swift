@@ -9,6 +9,56 @@ import Observation
 import os
 
 @MainActor
+final class ChromaWebView: WKWebView {
+    var onSaveSnippet: (() -> Void)?
+    var hasSelectedText: (() -> Bool)?
+
+    #if os(macOS)
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+        super.willOpenMenu(menu, with: event)
+        guard hasSelectedText?() == true else { return }
+        let item = NSMenuItem(
+            title: "Save Snippet to ChromaRSS",
+            action: #selector(handleSaveSnippetMenuAction),
+            keyEquivalent: ""
+        )
+        item.target = self
+        item.image = NSImage(systemSymbolName: "quote.bubble.fill", accessibilityDescription: "Save Snippet")
+        menu.insertItem(item, at: 0)
+        menu.insertItem(.separator(), at: 1)
+    }
+
+    @objc private func handleSaveSnippetMenuAction() {
+        onSaveSnippet?()
+    }
+    #elseif os(iOS)
+    private static let saveSnippetMenuID = UIMenu.Identifier("com.kitawu.ChromaRSS.saveSnippetMenu")
+
+    override func buildMenu(with builder: any UIMenuBuilder) {
+        super.buildMenu(with: builder)
+        guard hasSelectedText?() == true,
+              builder.menu(for: Self.saveSnippetMenuID) == nil else {
+            return
+        }
+        let action = UIAction(
+            title: "Save Snippet",
+            image: UIImage(systemName: "quote.bubble.fill")
+        ) { [weak self] _ in
+            self?.onSaveSnippet?()
+        }
+        let snippetMenu = UIMenu(
+            title: "",
+            image: nil,
+            identifier: Self.saveSnippetMenuID,
+            options: .displayInline,
+            children: [action]
+        )
+        builder.insertChild(snippetMenu, atStartOfMenu: .standardEdit)
+    }
+    #endif
+}
+
+@MainActor
 final class BrowserWindowAdapter: NSObject, WKWebExtensionWindow {
     weak var session: BrowserSession?
 
@@ -71,9 +121,15 @@ final class BrowserTabAdapter: NSObject, WKWebExtensionTab, WKNavigationDelegate
     init(session: BrowserSession, popupConfiguration: WKWebViewConfiguration) {
         self.session = session
         self.isExtensionPage = false
-        let wv = WKWebView(frame: .zero, configuration: popupConfiguration)
+        let wv = ChromaWebView(frame: .zero, configuration: popupConfiguration)
         wv.allowsBackForwardNavigationGestures = true
         wv.isInspectable = true
+        wv.hasSelectedText = { [weak session] in
+            !(session?.selectedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        }
+        wv.onSaveSnippet = { [weak session] in
+            session?.onSaveSnippetAction?()
+        }
         #if os(iOS)
         wv.scrollView.contentInsetAdjustmentBehavior = .automatic
         #endif
@@ -83,9 +139,15 @@ final class BrowserTabAdapter: NSObject, WKWebExtensionTab, WKNavigationDelegate
     }
 
     private static func makeWebView(session: BrowserSession, forExtensionURL url: URL?) -> WKWebView {
-        let wv = WKWebView(frame: .zero, configuration: session.makeConfiguration(for: url))
+        let wv = ChromaWebView(frame: .zero, configuration: session.makeConfiguration(for: url))
         wv.allowsBackForwardNavigationGestures = true
         wv.isInspectable = true
+        wv.hasSelectedText = { [weak session] in
+            !(session?.selectedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        }
+        wv.onSaveSnippet = { [weak session] in
+            session?.onSaveSnippetAction?()
+        }
         #if os(iOS)
         wv.scrollView.contentInsetAdjustmentBehavior = .automatic
         #endif
@@ -300,6 +362,8 @@ final class BrowserSession {
     private(set) var activeTabID: UUID?
     var selectedText: String = ""
     var shouldDismiss = false
+    @ObservationIgnored var onSaveSnippetAction: (() -> Void)?
+    @ObservationIgnored var onScrollProgress: ((Double, Double) -> Void)?
     @ObservationIgnored private var isEnded = false
 
     private static let selectionObserverScriptSource = """
@@ -316,8 +380,34 @@ final class BrowserSession {
       }
       document.addEventListener('selectionchange', function() {
         if (timer) clearTimeout(timer);
-        timer = setTimeout(emitSelection, 140);
+        timer = setTimeout(emitSelection, 60);
       });
+      document.addEventListener('mouseup', emitSelection, true);
+      document.addEventListener('contextmenu', emitSelection, true);
+    })();
+    """
+
+    private static let scrollObserverScriptSource = """
+    (function() {
+      if (window.__chromaScrollHooked) return;
+      window.__chromaScrollHooked = true;
+      var scrollTimer = null;
+      function emitScroll() {
+        var y = Math.max(0, window.scrollY || window.pageYOffset || 0);
+        var doc = document.documentElement;
+        var maxScroll = Math.max(0, (doc ? doc.scrollHeight : 0) - window.innerHeight);
+        var ratio = maxScroll > 0 ? Math.min(1, Math.max(0, y / maxScroll)) : 0;
+        try {
+          window.webkit.messageHandlers.chromaScroll.postMessage({ y: y, ratio: ratio });
+        } catch (e) {}
+      }
+      window.addEventListener('scroll', function() {
+        if (scrollTimer) return;
+        scrollTimer = setTimeout(function() {
+          scrollTimer = null;
+          emitScroll();
+        }, 450);
+      }, { passive: true });
     })();
     """
 
@@ -423,6 +513,22 @@ final class BrowserSession {
                 }
             },
             name: "chromaSelection"
+        )
+        contentController.addUserScript(
+            WKUserScript(
+                source: Self.scrollObserverScriptSource,
+                injectionTime: .atDocumentEnd,
+                forMainFrameOnly: true
+            )
+        )
+        contentController.add(
+            WeakScriptMessageHandler { [weak self] message in
+                guard let dict = message.body as? [String: Any],
+                      let y = dict["y"] as? Double,
+                      let ratio = dict["ratio"] as? Double else { return }
+                self?.onScrollProgress?(y, ratio)
+            },
+            name: "chromaScroll"
         )
         #if os(iOS)
         cfg.allowsInlineMediaPlayback = true

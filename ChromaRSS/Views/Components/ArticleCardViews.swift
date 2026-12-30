@@ -43,13 +43,19 @@ struct SmartStreamTile: View {
 struct MagazineArticleRow: View {
     let article: Article
     var isSelected: Bool = false
+    var isBookmarked: Bool = false
+    var onQuickBookmark: (() -> Void)? = nil
 
     @Environment(\.chromaTheme) private var theme
     @Environment(\.chromaHeadlineDesign) private var headlineDesign
 
     var body: some View {
         VStack(alignment: .leading, spacing: ChromaSpacing.xs) {
-            ArticleSourceLine(article: article)
+            ArticleSourceLine(
+                article: article,
+                isBookmarked: isBookmarked,
+                onQuickBookmark: onQuickBookmark
+            )
 
             HStack(alignment: .top, spacing: ChromaSpacing.s) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -88,6 +94,7 @@ struct MagazineArticleRow: View {
 struct HeroCardArticleView: View {
     let article: Article
     var isSelected: Bool = false
+    var isBookmarked: Bool = false
     var onOpen: (() -> Void)? = nil
     let onToggleRead: () -> Void
     let onToggleStar: () -> Void
@@ -95,6 +102,10 @@ struct HeroCardArticleView: View {
     @Environment(\.chromaTheme) private var theme
     @Environment(\.chromaHeadlineDesign) private var headlineDesign
     @Environment(\.chromaAccent) private var accent
+
+    private var effectiveBookmarked: Bool {
+        isBookmarked || article.isStarred
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -132,10 +143,10 @@ struct HeroCardArticleView: View {
                 .padding(.horizontal, ChromaSpacing.m)
 
             HStack(spacing: ChromaSpacing.m) {
-                Button(article.isStarred ? "Saved" : "Save",
-                       systemImage: article.isStarred ? "bookmark.fill" : "bookmark",
+                Button(effectiveBookmarked ? "Saved" : "Bookmark",
+                       systemImage: effectiveBookmarked ? "bookmark.fill" : "bookmark",
                        action: onToggleStar)
-                    .foregroundStyle(article.isStarred ? ChromaPalette.starAmber : .secondary)
+                    .foregroundStyle(effectiveBookmarked ? ChromaPalette.starAmber : .secondary)
                 Button(article.isRead ? "Mark Unread" : "Mark Read",
                        systemImage: article.isRead ? "circle" : "checkmark.circle",
                        action: onToggleRead)
@@ -188,10 +199,16 @@ struct HeroCardArticleView: View {
 struct CompactArticleRow: View {
     let article: Article
     var isSelected: Bool = false
+    var isBookmarked: Bool = false
+    var onQuickBookmark: (() -> Void)? = nil
 
     @Environment(\.chromaTheme) private var theme
     @Environment(\.chromaHeadlineDesign) private var headlineDesign
     @Environment(\.chromaAccent) private var accent
+
+    private var effectiveBookmarked: Bool {
+        isBookmarked || article.isStarred
+    }
 
     var body: some View {
         HStack(spacing: ChromaSpacing.s) {
@@ -216,18 +233,23 @@ struct CompactArticleRow: View {
 
             Spacer(minLength: ChromaSpacing.xs)
 
-            if article.isStarred {
-                Image(systemName: "bookmark.fill")
-                    .font(.caption)
-                    .foregroundStyle(ChromaPalette.starAmber)
-                    .accessibilityHidden(true)
-            }
-
             if let date = article.publishedAt {
                 Text(CompactDateFormatter.relativeString(from: date))
                     .font(.caption)
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
+            }
+
+            if let onQuickBookmark {
+                QuickBookmarkRowButton(
+                    isBookmarked: effectiveBookmarked,
+                    action: onQuickBookmark
+                )
+            } else if effectiveBookmarked {
+                Image(systemName: "bookmark.fill")
+                    .font(.caption)
+                    .foregroundStyle(ChromaPalette.starAmber)
+                    .accessibilityHidden(true)
             }
         }
         .padding(.horizontal, ChromaSpacing.m)
@@ -239,7 +261,13 @@ struct CompactArticleRow: View {
 
 private struct ArticleSourceLine: View {
     let article: Article
+    var isBookmarked: Bool = false
+    var onQuickBookmark: (() -> Void)? = nil
     @Environment(\.chromaAccent) private var accent
+
+    private var effectiveBookmarked: Bool {
+        isBookmarked || article.isStarred
+    }
 
     var body: some View {
         HStack(spacing: 6) {
@@ -270,19 +298,45 @@ private struct ArticleSourceLine: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 0)
-            if article.isStarred {
-                Image(systemName: "bookmark.fill")
-                    .font(.caption)
-                    .foregroundStyle(ChromaPalette.starAmber)
-                    .accessibilityHidden(true)
-            }
             if let date = article.publishedAt {
                 Text(CompactDateFormatter.relativeString(from: date))
                     .font(.caption)
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
             }
+            if let onQuickBookmark {
+                QuickBookmarkRowButton(
+                    isBookmarked: effectiveBookmarked,
+                    action: onQuickBookmark
+                )
+            } else if effectiveBookmarked {
+                Image(systemName: "bookmark.fill")
+                    .font(.caption)
+                    .foregroundStyle(ChromaPalette.starAmber)
+                    .accessibilityHidden(true)
+            }
         }
+    }
+}
+
+private struct QuickBookmarkRowButton: View {
+    let isBookmarked: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: isBookmarked ? "bookmark.fill" : "bookmark")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(isBookmarked ? ChromaPalette.starAmber : .secondary)
+                .frame(width: 26, height: 24)
+                .background(
+                    (isBookmarked ? ChromaPalette.starAmber.opacity(0.14) : Color.secondary.opacity(0.08)),
+                    in: Capsule()
+                )
+        }
+        .buttonStyle(.plain)
+        .contentShape(Rectangle())
+        .accessibilityLabel(isBookmarked ? "Remove Bookmark" : "Quick Bookmark")
     }
 }
 
