@@ -11,25 +11,50 @@ struct BookmarksView: View {
         var id: String { rawValue }
     }
 
+    let profileID: String
     var selectedBookmark: Binding<BookmarkItem?>? = nil
+    var pushedBookmark: Binding<BookmarkItem?>? = nil
     var onOpenDrawer: (() -> Void)? = nil
 
     @Environment(\.modelContext) private var modelContext
     @Environment(\.chromaTheme) private var theme
     @Environment(\.chromaAccent) private var accent
     @Environment(\.chromaHeadlineDesign) private var headlineDesign
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(ProfileManager.self) private var profileManager
 
-    @Query(sort: \BookmarkItem.createdAt, order: .reverse) private var bookmarks: [BookmarkItem]
-    @Query(filter: #Predicate<Article> { $0.isStarred }, sort: \Article.sortDate, order: .reverse)
-    private var starredArticles: [Article]
+    @Query private var bookmarks: [BookmarkItem]
+    @Query private var starredArticles: [Article]
+
+    init(
+        profileID: String = FeedProfile.defaultID,
+        selectedBookmark: Binding<BookmarkItem?>? = nil,
+        pushedBookmark: Binding<BookmarkItem?>? = nil,
+        onOpenDrawer: (() -> Void)? = nil
+    ) {
+        self.profileID = profileID
+        self.selectedBookmark = selectedBookmark
+        self.pushedBookmark = pushedBookmark
+        self.onOpenDrawer = onOpenDrawer
+        let pid = profileID
+        _bookmarks = Query(
+            filter: #Predicate<BookmarkItem> { $0.profileID == pid },
+            sort: \BookmarkItem.createdAt,
+            order: .reverse
+        )
+        _starredArticles = Query(
+            filter: #Predicate<Article> { $0.profileID == pid && $0.isStarred },
+            sort: \Article.sortDate,
+            order: .reverse
+        )
+    }
 
     @State private var kindFilter: KindFilter = .all
     @State private var selectedTags: Set<String> = []
     @State private var searchText = ""
     @State private var showAddSheet = false
     @State private var editingBookmark: BookmarkItem?
-    @State private var pushedBookmark: BookmarkItem?
+    @State private var pushedBookmarkState: BookmarkItem?
     @State private var copiedBookmarkID: UUID?
     @State private var hasAppliedLaunchArgs = false
 
@@ -41,8 +66,11 @@ struct BookmarksView: View {
     }
 
     private var unimportedStarredArticles: [Article] {
-        let existingURLs = Set(bookmarks.map { $0.url.lowercased() })
-        return starredArticles.filter { !existingURLs.contains($0.link.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }
+        let existingKeys = Set(bookmarks.filter { !$0.isSnippet }.map { QuickBookmarkHelper.canonicalKey(for: $0.url) })
+        return starredArticles.filter {
+            let key = QuickBookmarkHelper.canonicalKey(for: QuickBookmarkHelper.normalizedURLString(for: $0))
+            return !key.isEmpty && !existingKeys.contains(key)
+        }
     }
 
     private var availableTagCounts: [TagCount] {
@@ -109,6 +137,19 @@ struct BookmarksView: View {
                     if visible.isEmpty {
                         emptyStateView
                             .padding(.top, 42)
+                    } else if selectedBookmark == nil && horizontalSizeClass == .regular && visible.count > 1 {
+                        LazyVGrid(
+                            columns: [
+                                GridItem(.flexible(), spacing: ChromaSpacing.s, alignment: .top),
+                                GridItem(.flexible(), spacing: ChromaSpacing.s, alignment: .top)
+                            ],
+                            spacing: ChromaSpacing.s
+                        ) {
+                            ForEach(visible) { item in
+                                bookmarkCard(item)
+                                    .contextMenu { bookmarkContextMenu(item) }
+                            }
+                        }
                     } else {
                         ForEach(visible) { item in
                             bookmarkCard(item)
@@ -126,28 +167,49 @@ struct BookmarksView: View {
         .searchable(text: $searchText, prompt: "Search bookmarks, snippets, or tags")
         .toolbar {
             if let onOpenDrawer {
-                ToolbarItem(placement: .chromaLeading) {
-                    Button {
-                        onOpenDrawer()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "line.3.horizontal")
-                                .font(.subheadline.weight(.semibold))
-                            ProfileAvatarView(profile: profileManager.activeProfile, size: 22)
+                if #available(iOS 26.0, macOS 26.0, *) {
+                    ToolbarItem(placement: .chromaLeading) {
+                        Button {
+                            onOpenDrawer()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "line.3.horizontal")
+                                    .font(.subheadline.weight(.semibold))
+                                ProfileAvatarView(profile: profileManager.activeProfile, size: 22)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .chromaPillSurface(theme: theme, isSelected: false)
                         }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .chromaPillSurface(theme: theme, isSelected: false)
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Open Subscriptions Sidebar")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Open Subscriptions Sidebar")
+                    .sharedBackgroundVisibility(.hidden)
+                } else {
+                    ToolbarItem(placement: .chromaLeading) {
+                        Button {
+                            onOpenDrawer()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "line.3.horizontal")
+                                    .font(.subheadline.weight(.semibold))
+                                ProfileAvatarView(profile: profileManager.activeProfile, size: 22)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .chromaPillSurface(theme: theme, isSelected: false)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Open Subscriptions Sidebar")
+                    }
                 }
             }
             ToolbarItem(placement: .chromaTrailing) {
                 Button {
                     showAddSheet = true
                 } label: {
-                    Image(systemName: "plus.circle.fill")
+                    Label("Add URL Bookmark", systemImage: "plus.circle.fill")
+                        .labelStyle(.iconOnly)
                         .font(.title3)
                         .foregroundStyle(accent.color)
                 }
@@ -161,7 +223,7 @@ struct BookmarksView: View {
         .sheet(item: $editingBookmark) { item in
             AddBookmarkSheet(existingBookmark: item)
         }
-        .navigationDestination(item: $pushedBookmark) { item in
+        .navigationDestination(item: pushedBookmark ?? $pushedBookmarkState) { item in
             NativeArticleReaderView(bookmark: item)
         }
         .onAppear {
@@ -215,6 +277,7 @@ struct BookmarksView: View {
                 }
                 .padding(.horizontal, ChromaSpacing.m)
             }
+            .clipped()
             .padding(.top, ChromaSpacing.xs)
 
             if !tagCounts.isEmpty {
@@ -260,6 +323,7 @@ struct BookmarksView: View {
                     }
                     .padding(.horizontal, ChromaSpacing.m)
                 }
+                .clipped()
             }
         }
         .padding(.bottom, ChromaSpacing.xs)
@@ -318,7 +382,7 @@ struct BookmarksView: View {
                         .background(accent.color.opacity(0.14), in: Capsule())
                 }
 
-                Text(item.createdAt, style: .relative)
+                Text(CompactDateFormatter.relativeString(from: item.createdAt))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
@@ -369,32 +433,41 @@ struct BookmarksView: View {
 
             HStack(spacing: ChromaSpacing.xs) {
                 if !item.tags.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            ForEach(item.tags, id: \.self) { tag in
-                                let lower = tag.lowercased()
-                                let tagActive = selectedTags.contains(lower)
-                                Button {
-                                    withAnimation(.snappy(duration: 0.2)) {
-                                        if tagActive {
-                                            selectedTags.remove(lower)
-                                        } else {
-                                            selectedTags.insert(lower)
-                                        }
+                    let visibleTags = Array(item.tags.prefix(4))
+                    let overflowCount = item.tags.count - visibleTags.count
+                    HStack(spacing: 6) {
+                        ForEach(visibleTags, id: \.self) { tag in
+                            let lower = tag.lowercased()
+                            let tagActive = selectedTags.contains(lower)
+                            Button {
+                                withAnimation(.snappy(duration: 0.2)) {
+                                    if tagActive {
+                                        selectedTags.remove(lower)
+                                    } else {
+                                        selectedTags.insert(lower)
                                     }
-                                } label: {
-                                    Text("#\(tag)")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(tagActive ? .white : accent.color)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 3)
-                                        .background(
-                                            tagActive ? accent.color : accent.color.opacity(0.12),
-                                            in: Capsule()
-                                        )
                                 }
-                                .buttonStyle(.plain)
+                            } label: {
+                                Text("#\(tag)")
+                                    .font(.caption2.weight(.semibold))
+                                    .lineLimit(1)
+                                    .foregroundStyle(tagActive ? .white : accent.color)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(
+                                        tagActive ? accent.color : accent.color.opacity(0.12),
+                                        in: Capsule()
+                                    )
                             }
+                            .buttonStyle(.plain)
+                        }
+                        if overflowCount > 0 {
+                            Text("+\(overflowCount)")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                                .background(Color.secondary.opacity(0.12), in: Capsule())
                         }
                     }
                 } else {
@@ -521,7 +594,11 @@ struct BookmarksView: View {
             selectedBookmark.wrappedValue = item
             return
         }
-        pushedBookmark = item
+        if let pushedBookmark {
+            pushedBookmark.wrappedValue = item
+            return
+        }
+        pushedBookmarkState = item
     }
 
     private func deleteBookmark(_ item: BookmarkItem) {
@@ -534,23 +611,26 @@ struct BookmarksView: View {
 
     private func importStarredArticles() {
         for article in unimportedStarredArticles {
-            let item = BookmarkItem(
-                url: article.link,
+            let normalizedURL = QuickBookmarkHelper.normalizedURLString(for: article)
+            QuickBookmarkHelper.upsertPageBookmark(
+                url: normalizedURL,
                 title: article.title,
                 sourceName: article.feed?.title,
                 tags: ["Read Later"],
                 imageURL: article.imageURL,
                 cachedContentHTML: article.contentHTML ?? article.summary,
-                createdAt: article.sortDate
+                createdAt: article.sortDate,
+                mergeExistingTags: true,
+                profileID: profileID,
+                in: modelContext
             )
-            modelContext.insert(item)
         }
-        try? modelContext.save()
     }
 
     private func applyLaunchHooksIfNeeded() {
         guard !hasAppliedLaunchArgs else { return }
         hasAppliedLaunchArgs = true
+        QuickBookmarkHelper.mergeDuplicateBookmarks(profileID: profileID, in: modelContext)
 
         var candidateBookmarks = bookmarks
         if CommandLine.arguments.contains("--sim-seed-bookmarks"), bookmarks.isEmpty {
@@ -562,7 +642,8 @@ struct BookmarksView: View {
                     sourceName: "Apple Developer",
                     tags: ["Swift", "WebKit"],
                     cachedContentHTML: "<p>WKWebExtensionController manages persistent Manifest V3 contexts, popup sheets, and content scripts inside native iOS and macOS apps.</p>",
-                    createdAt: now.addingTimeInterval(-300)
+                    createdAt: now.addingTimeInterval(-300),
+                    profileID: profileID
                 ),
                 BookmarkItem(
                     url: "https://simonwillison.net/2025/Apr/ai-reader-workflows/",
@@ -572,7 +653,8 @@ struct BookmarksView: View {
                     note: "Great pattern for Defuddle + translation plugin pipeline.",
                     tags: ["AI", "Reading", "Swift"],
                     cachedContentHTML: "<p>Keeping full-text extraction and translation inside a local loopback reader preserves clean typography.</p>",
-                    createdAt: now.addingTimeInterval(-1400)
+                    createdAt: now.addingTimeInterval(-1400),
+                    profileID: profileID
                 ),
                 BookmarkItem(
                     url: "https://zenn.dev/articles/liquid-glass-rss",
@@ -581,7 +663,8 @@ struct BookmarksView: View {
                     snippetText: "引用スニペットをタグ付きで保存できると、RSSフィードが単なるタイムラインから個人の知識ベースへ進化します。",
                     tags: ["Design", "AI"],
                     cachedContentHTML: "<p>引用スニペットとタグ管理についての考察。</p>",
-                    createdAt: now.addingTimeInterval(-3600)
+                    createdAt: now.addingTimeInterval(-3600),
+                    profileID: profileID
                 ),
                 BookmarkItem(
                     url: "https://daringfireball.net",
@@ -589,7 +672,8 @@ struct BookmarksView: View {
                     sourceName: "Daring Fireball",
                     note: "Minimal linkblog aesthetic reference",
                     tags: ["Design", "Reading"],
-                    createdAt: now.addingTimeInterval(-7200)
+                    createdAt: now.addingTimeInterval(-7200),
+                    profileID: profileID
                 )
             ]
             for demo in demoItems {

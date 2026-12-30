@@ -23,7 +23,12 @@ struct ManageGroupSheet: View {
     @Environment(\.chromaTheme) private var theme
     @Environment(\.chromaAccent) private var accent
     @Environment(ProfileManager.self) private var profileManager
-    @Query(sort: \Feed.title) private var feeds: [Feed]
+    @Query(sort: \Feed.title) private var allFeeds: [Feed]
+
+    private var feeds: [Feed] {
+        let pid = profileManager.activeProfileID
+        return allFeeds.filter { $0.profileID == pid }
+    }
 
     @State private var groupName = ""
     @State private var selectedFeedURLs: Set<String> = []

@@ -2,6 +2,8 @@ import SwiftUI
 import SwiftData
 
 struct FeedsListView: View {
+    let profileID: String
+
     @Environment(\.modelContext) private var modelContext
     @Environment(\.chromaTheme) private var theme
     @Environment(\.chromaAccent) private var accent
@@ -9,8 +11,15 @@ struct FeedsListView: View {
     @Environment(AppSettings.self) private var settings
     @Environment(ProfileManager.self) private var profileManager
 
-    @Query(sort: \Feed.title) private var feeds: [Feed]
-    @Query(sort: \Article.sortDate, order: .reverse) private var allArticles: [Article]
+    @Query private var feeds: [Feed]
+    @Query private var allArticles: [Article]
+
+    init(profileID: String = FeedProfile.defaultID) {
+        self.profileID = profileID
+        let pid = profileID
+        _feeds = Query(filter: #Predicate { $0.profileID == pid }, sort: \Feed.title)
+        _allArticles = Query(filter: #Predicate { $0.profileID == pid }, sort: \Article.sortDate, order: .reverse)
+    }
 
     @State private var showAdd = false
     @State private var importing = false
@@ -35,12 +44,25 @@ struct FeedsListView: View {
             .chromaCanvasBackground()
             .navigationTitle("Library")
             .toolbar {
-                ToolbarItem(placement: .chromaLeading) {
-                    HStack(spacing: ChromaSpacing.xs) {
-                        ProfileSwitcherButton()
-                        if sync.isRefreshing {
-                            ProgressView()
-                                .controlSize(.small)
+                if #available(iOS 26.0, macOS 26.0, *) {
+                    ToolbarItem(placement: .chromaLeading) {
+                        HStack(spacing: ChromaSpacing.xs) {
+                            ProfileSwitcherButton()
+                            if sync.isRefreshing {
+                                ProgressView()
+                                    .controlSize(.small)
+                            }
+                        }
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                } else {
+                    ToolbarItem(placement: .chromaLeading) {
+                        HStack(spacing: ChromaSpacing.xs) {
+                            ProfileSwitcherButton()
+                            if sync.isRefreshing {
+                                ProgressView()
+                                    .controlSize(.small)
+                            }
                         }
                     }
                 }
@@ -59,7 +81,7 @@ struct FeedsListView: View {
                                   systemImage: isEditingFeeds ? "checkmark.circle" : "trash")
                         }
                         Divider()
-                        Button { Task { await sync.refreshAll(feeds: feeds, in: modelContext) } } label: {
+                        Button { Task { await sync.refreshAll(feeds: feeds, isUserInitiated: true, in: modelContext) } } label: {
                             Label("Refresh All Feeds", systemImage: "arrow.clockwise")
                         }
                         Button { importing = true } label: {
@@ -127,7 +149,13 @@ struct FeedsListView: View {
                 VStack(spacing: ChromaSpacing.s) {
                     if activeProfile.isDefault {
                         Button {
-                            Task { await sync.addStarterFeeds(preferExtensionBrowser: settings.defaultOpenInExtensionBrowser, in: modelContext) }
+                            Task {
+                                await sync.addStarterFeeds(
+                                    preferExtensionBrowser: settings.defaultOpenInExtensionBrowser,
+                                    profileID: profileID,
+                                    in: modelContext
+                                )
+                            }
                         } label: {
                             Label("Add Starter Feeds (Includes Bilingual Feeds)", systemImage: "sparkles")
                                 .frame(maxWidth: .infinity)
@@ -167,7 +195,13 @@ struct FeedsListView: View {
                             .controlSize(.large)
 
                             Button {
-                                Task { await sync.addStarterFeeds(preferExtensionBrowser: settings.defaultOpenInExtensionBrowser, in: modelContext) }
+                                Task {
+                                    await sync.addStarterFeeds(
+                                        preferExtensionBrowser: settings.defaultOpenInExtensionBrowser,
+                                        profileID: profileID,
+                                        in: modelContext
+                                    )
+                                }
                             } label: {
                                 Label("Starter Feeds", systemImage: "sparkles")
                                     .frame(maxWidth: .infinity)
@@ -212,50 +246,58 @@ struct FeedsListView: View {
     private var feedsDashboard: some View {
         let stats = computeStats()
         return ScrollView {
-            VStack(alignment: .leading, spacing: ChromaSpacing.l) {
+            LazyVStack(alignment: .leading, spacing: ChromaSpacing.l) {
                 smartGrid(stats: stats)
                 subscriptionsSection(stats: stats)
             }
             .padding(ChromaSpacing.m)
-            .frame(maxWidth: 760)
+            .frame(maxWidth: 960)
             .frame(maxWidth: .infinity)
         }
-        .refreshable { await sync.refreshAll(feeds: feeds, in: modelContext) }
+        .refreshable { await sync.refreshAll(feeds: feeds, isUserInitiated: true, in: modelContext) }
     }
 
     private func smartGrid(stats: LibraryArticleStats) -> some View {
-        let columns = [GridItem(.flexible(), spacing: ChromaSpacing.s), GridItem(.flexible(), spacing: ChromaSpacing.s)]
-
-        return LazyVGrid(columns: columns, spacing: ChromaSpacing.s) {
+        FoldAwareCardGrid(
+            baseSpacing: ChromaSpacing.s,
+            rowSpacing: ChromaSpacing.s,
+            minTwoColumnWidth: 320,
+            allowOnCompactWidth: true,
+            uniformRowHeights: true
+        ) {
             NavigationLink {
-                ArticleListView(scope: .unread, title: "Unread")
+                ArticleListView(scope: .unread, title: "Unread", profileID: profileID)
             } label: {
                 SmartStreamTile(title: "Unread", subtitle: "Waiting to read", systemImage: "circle.inset.filled",
                                 tint: ChromaPalette.unreadIndigo, count: stats.unreadCount)
+                    .frame(maxHeight: .infinity, alignment: .topLeading)
             }
             .buttonStyle(.plain)
 
             NavigationLink {
-                ArticleListView(scope: .today, title: "Today")
+                ArticleListView(scope: .today, title: "Today", profileID: profileID)
             } label: {
                 SmartStreamTile(title: "Today", subtitle: "Fresh stories", systemImage: "sun.max.fill",
                                 tint: ChromaPalette.teal, count: stats.todayCount)
+                    .frame(maxHeight: .infinity, alignment: .topLeading)
             }
             .buttonStyle(.plain)
 
             NavigationLink {
-                ArticleListView(scope: .starred, title: "Saved")
+                ArticleListView(scope: .starred, title: "Saved", profileID: profileID)
             } label: {
                 SmartStreamTile(title: "Saved", subtitle: "Bookmarks", systemImage: "bookmark.fill",
                                 tint: ChromaPalette.starAmber, count: stats.savedCount)
+                    .frame(maxHeight: .infinity, alignment: .topLeading)
             }
             .buttonStyle(.plain)
 
             NavigationLink {
-                ArticleListView(scope: .all, title: "All Articles")
+                ArticleListView(scope: .all, title: "All Articles", profileID: profileID)
             } label: {
-                SmartStreamTile(title: "All Articles", subtitle: "\(feeds.count) feeds", systemImage: "tray.full.fill",
+                SmartStreamTile(title: "All Articles", subtitle: "\(feeds.count) \(feeds.count == 1 ? "feed" : "feeds")", systemImage: "tray.full.fill",
                                 tint: ChromaPalette.plum, count: allArticles.count)
+                    .frame(maxHeight: .infinity, alignment: .topLeading)
             }
             .buttonStyle(.plain)
         }
@@ -378,7 +420,7 @@ struct FeedsListView: View {
                         .accessibilityLabel("Edit Group \(folder)")
 
                         NavigationLink {
-                            ArticleListView(scope: .folder(folder), title: folder)
+                            ArticleListView(scope: .folder(folder), title: folder, profileID: profileID)
                         } label: {
                             HStack(spacing: 4) {
                                 Text("Read")
@@ -439,7 +481,7 @@ struct FeedsListView: View {
             }
 
             NavigationLink {
-                ArticleListView(scope: .feed(feed.feedURL), title: feed.title)
+                ArticleListView(scope: .feed(feed.feedURL), title: feed.title, profileID: profileID)
             } label: {
                 feedRow(feed, unreadCount: unreadCount)
             }
@@ -566,7 +608,12 @@ struct FeedsListView: View {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             let data = try Data(contentsOf: url)
-            let n = try await sync.importOPML(data: data, preferExtensionBrowser: settings.defaultOpenInExtensionBrowser, in: modelContext)
+            let n = try await sync.importOPML(
+                data: data,
+                preferExtensionBrowser: settings.defaultOpenInExtensionBrowser,
+                profileID: profileID,
+                in: modelContext
+            )
             message = "Imported \(n) new feed(s)."
         } catch {
             message = error.localizedDescription

@@ -44,7 +44,11 @@ struct FeedAvatarView: View {
             return url
         }
         let candidate = siteURL ?? feedURL
-        guard let host = URL(string: candidate)?.host,
+        guard let candidateURL = URL(string: candidate),
+              let scheme = candidateURL.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = candidateURL.host,
+              host.contains("."),
               host != "127.0.0.1",
               host != "localhost" else { return nil }
         return URL(string: "https://icons.duckduckgo.com/ip3/\(host).ico")

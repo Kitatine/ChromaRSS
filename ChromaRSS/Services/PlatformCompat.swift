@@ -81,6 +81,18 @@ extension View {
     }
 
     @ViewBuilder
+    func chromaSafeAreaBar<Content: View>(
+        edge: VerticalEdge,
+        @ViewBuilder content: @escaping () -> Content
+    ) -> some View {
+        if #available(iOS 26.0, macOS 26.0, *) {
+            safeAreaBar(edge: edge, content: content)
+        } else {
+            safeAreaInset(edge: edge, spacing: 0, content: content)
+        }
+    }
+
+    @ViewBuilder
     func chromaBrowserPresentation<Item: Identifiable, Content: View>(
         item: Binding<Item?>,
         @ViewBuilder content: @escaping (Item) -> Content

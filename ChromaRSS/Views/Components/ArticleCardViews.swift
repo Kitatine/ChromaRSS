@@ -40,10 +40,20 @@ struct SmartStreamTile: View {
     }
 }
 
+struct FeedDisplayMeta: Equatable, Sendable {
+    let title: String
+    let folderName: String?
+    let siteURL: String?
+    let iconURL: String?
+}
+
 struct MagazineArticleRow: View {
     let article: Article
+    var feedMeta: FeedDisplayMeta? = nil
     var isSelected: Bool = false
     var isBookmarked: Bool = false
+    var duplicateSources: [String] = []
+    var hasComments: Bool = false
     var onQuickBookmark: (() -> Void)? = nil
 
     @Environment(\.chromaTheme) private var theme
@@ -53,7 +63,10 @@ struct MagazineArticleRow: View {
         VStack(alignment: .leading, spacing: ChromaSpacing.xs) {
             ArticleSourceLine(
                 article: article,
+                feedMeta: feedMeta,
                 isBookmarked: isBookmarked,
+                duplicateSources: duplicateSources,
+                hasComments: hasComments,
                 onQuickBookmark: onQuickBookmark
             )
 
@@ -93,8 +106,11 @@ struct MagazineArticleRow: View {
 
 struct HeroCardArticleView: View {
     let article: Article
+    var feedMeta: FeedDisplayMeta? = nil
     var isSelected: Bool = false
     var isBookmarked: Bool = false
+    var duplicateSources: [String] = []
+    var hasComments: Bool = false
     var onOpen: (() -> Void)? = nil
     let onToggleRead: () -> Void
     let onToggleStar: () -> Void
@@ -115,7 +131,12 @@ struct HeroCardArticleView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     heroBanner
                     VStack(alignment: .leading, spacing: ChromaSpacing.xs) {
-                        ArticleSourceLine(article: article)
+                        ArticleSourceLine(
+                            article: article,
+                            feedMeta: feedMeta,
+                            duplicateSources: duplicateSources,
+                            hasComments: hasComments
+                        )
 
                         Text(article.title)
                             .font(.title3.bold())
@@ -198,8 +219,11 @@ struct HeroCardArticleView: View {
 
 struct CompactArticleRow: View {
     let article: Article
+    var feedMeta: FeedDisplayMeta? = nil
     var isSelected: Bool = false
     var isBookmarked: Bool = false
+    var duplicateSources: [String] = []
+    var hasComments: Bool = false
     var onQuickBookmark: (() -> Void)? = nil
 
     @Environment(\.chromaTheme) private var theme
@@ -211,6 +235,10 @@ struct CompactArticleRow: View {
     }
 
     var body: some View {
+        let resolvedTitle = feedMeta?.title ?? article.feed?.title ?? article.title
+        let resolvedSiteURL = feedMeta?.siteURL ?? article.feed?.siteURL
+        let resolvedIconURL = feedMeta?.iconURL ?? article.feed?.iconURL
+
         HStack(spacing: ChromaSpacing.s) {
             Circle()
                 .fill(article.isRead ? Color.clear : accent.color)
@@ -218,10 +246,10 @@ struct CompactArticleRow: View {
                 .accessibilityHidden(true)
 
             FeedAvatarView(
-                title: article.feed?.title ?? article.title,
-                siteURL: article.feed?.siteURL,
+                title: resolvedTitle,
+                siteURL: resolvedSiteURL,
                 feedURL: article.feedURL,
-                iconURL: article.feed?.iconURL,
+                iconURL: resolvedIconURL,
                 size: 20
             )
 
@@ -232,6 +260,23 @@ struct CompactArticleRow: View {
                 .lineLimit(1)
 
             Spacer(minLength: ChromaSpacing.xs)
+
+            if !duplicateSources.isEmpty {
+                Text("+\(duplicateSources.count)")
+                    .font(.caption2.bold())
+                    .foregroundStyle(accent.color)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(accent.color.opacity(0.12), in: Capsule())
+                    .accessibilityLabel("Also on \(duplicateSources.joined(separator: ", "))")
+            }
+
+            if hasComments {
+                Image(systemName: "bubble.left.and.bubble.right")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("Has Community Discussion")
+            }
 
             if let date = article.publishedAt {
                 Text(CompactDateFormatter.relativeString(from: date))
@@ -261,7 +306,10 @@ struct CompactArticleRow: View {
 
 private struct ArticleSourceLine: View {
     let article: Article
+    var feedMeta: FeedDisplayMeta? = nil
     var isBookmarked: Bool = false
+    var duplicateSources: [String] = []
+    var hasComments: Bool = false
     var onQuickBookmark: (() -> Void)? = nil
     @Environment(\.chromaAccent) private var accent
 
@@ -270,6 +318,11 @@ private struct ArticleSourceLine: View {
     }
 
     var body: some View {
+        let resolvedTitle = feedMeta?.title ?? article.feed?.title ?? "Subscription"
+        let resolvedFolder = feedMeta != nil ? feedMeta?.folderName : article.feed?.folderName
+        let resolvedSiteURL = feedMeta != nil ? feedMeta?.siteURL : article.feed?.siteURL
+        let resolvedIconURL = feedMeta != nil ? feedMeta?.iconURL : article.feed?.iconURL
+
         HStack(spacing: 6) {
             if !article.isRead {
                 Circle()
@@ -278,17 +331,17 @@ private struct ArticleSourceLine: View {
                     .accessibilityHidden(true)
             }
             FeedAvatarView(
-                title: article.feed?.title ?? article.title,
-                siteURL: article.feed?.siteURL,
+                title: resolvedTitle,
+                siteURL: resolvedSiteURL,
                 feedURL: article.feedURL,
-                iconURL: article.feed?.iconURL,
+                iconURL: resolvedIconURL,
                 size: 18
             )
-            Text(article.feed?.title ?? "Subscription")
+            Text(resolvedTitle)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
-            if let folder = article.feed?.folderName, !folder.isEmpty {
+            if let folder = resolvedFolder, !folder.isEmpty {
                 Text(folder)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -296,6 +349,22 @@ private struct ArticleSourceLine: View {
                     .padding(.vertical, 2)
                     .background(.quaternary.opacity(0.6), in: Capsule())
                     .lineLimit(1)
+            }
+            if !duplicateSources.isEmpty {
+                Text("+\(duplicateSources.count)")
+                    .font(.caption2.bold())
+                    .foregroundStyle(accent.color)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(accent.color.opacity(0.12), in: Capsule())
+                    .help("Also on \(duplicateSources.joined(separator: ", "))")
+                    .accessibilityLabel("Also on \(duplicateSources.joined(separator: ", "))")
+            }
+            if hasComments {
+                Image(systemName: "bubble.left.and.bubble.right")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("Has Community Discussion")
             }
             Spacer(minLength: 0)
             if let date = article.publishedAt {
