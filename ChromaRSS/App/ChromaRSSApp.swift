@@ -61,13 +61,29 @@ struct ChromaRSSApp: App {
                 #endif
             }
             .task {
+                LocalMCPServer.shared.configure(
+                    settings: settings,
+                    profileManager: profileManager,
+                    syncService: syncService
+                )
                 await extensionManager.bootstrap()
                 await extensionManager.runSimulatorHooksIfNeeded()
+            }
+            .onChange(of: settings.mcpBridgeEnabled) { _, _ in
+                LocalMCPServer.shared.syncLifecycle()
+            }
+            .onChange(of: settings.mcpBridgePort) { _, _ in
+                LocalMCPServer.shared.stop()
+                LocalMCPServer.shared.syncLifecycle()
+            }
+            .onChange(of: settings.mcpAuthToken) { _, _ in
+                LocalMCPServer.shared.writeDiscoveryFileIfReady()
             }
             .environment(settings)
             .environment(extensionManager)
             .environment(syncService)
             .environment(profileManager)
+            .environment(LocalMCPServer.shared)
             .environment(\.chromaTheme, settings.readerTheme)
             .environment(\.chromaHeadlineDesign, settings.headlineDesign)
             .environment(\.chromaSurfaceStyle, settings.surfaceStyle)

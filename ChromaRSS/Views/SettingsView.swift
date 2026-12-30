@@ -143,6 +143,8 @@ struct SettingsView: View {
                     Text("Feeds using rsshub:// routes resolve through this server and automatically fail over across healthy public mirrors if a public host blocks requests. Custom self-hosted instances stay private without failover.")
                 }
                 .id("rsshubSection")
+                mcpIntegrationSection(settings: settings)
+                .id("mcpSection")
                 Section {
                     Button("Clear Website Cache") {
                         Task {
@@ -160,6 +162,11 @@ struct SettingsView: View {
                         Task { @MainActor in
                             try? await Task.sleep(for: .milliseconds(150))
                             proxy.scrollTo("rsshubSection", anchor: .center)
+                        }
+                    } else if CommandLine.arguments.contains("--sim-scroll-mcp") {
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(250))
+                            proxy.scrollTo("mcpSection", anchor: .center)
                         }
                     }
                 }
@@ -307,6 +314,96 @@ struct SettingsView: View {
             }
         }
         .padding(.vertical, 2)
+    }
+
+    @ViewBuilder
+    private func mcpIntegrationSection(settings: AppSettings) -> some View {
+        @Bindable var bindableSettings = settings
+        let mcpServer = LocalMCPServer.shared
+
+        Section {
+            Toggle("Local MCP & AI Bridge", isOn: $bindableSettings.mcpBridgeEnabled)
+
+            HStack(spacing: ChromaSpacing.s) {
+                Circle()
+                    .fill(mcpServer.isRunning ? Color.green : Color.secondary.opacity(0.45))
+                    .frame(width: 9, height: 9)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(
+                        mcpServer.isRunning
+                            ? "Listening on 127.0.0.1:\(mcpServer.listeningPort)"
+                            : (mcpServer.lastError ?? "Bridge stopped")
+                    )
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(mcpServer.lastError != nil ? Color.red : Color.primary)
+
+                    Text("MCP: \(mcpServer.mcpEndpointURLString)")
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                Text("v2025-03-26")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Color.secondary.opacity(0.12), in: Capsule())
+            }
+
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Bearer Token")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text(maskedToken(settings.mcpAuthToken))
+                        .font(.caption.monospaced())
+                }
+                Spacer()
+                Button("Copy Token") {
+                    ChromaClipboard.copy(settings.mcpAuthToken)
+                    message = "Copied MCP Bearer token to clipboard."
+                }
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .chromaPillSurface(theme: theme, isSelected: false)
+                .buttonStyle(.plain)
+
+                Button("Rotate") {
+                    settings.regenerateMCPAuthToken()
+                    message = "Generated a new MCP Bearer token. Update external AI clients."
+                }
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .chromaPillSurface(theme: theme, isSelected: false)
+                .buttonStyle(.plain)
+            }
+
+            Button {
+                ChromaClipboard.copy(mcpServer.claudeGeminiMCPConfigJSON())
+                message = "Copied Claude / Gemini / Antigravity MCP config JSON to clipboard."
+            } label: {
+                Label("Copy Claude / Gemini MCP JSON", systemImage: "curlybraces.square")
+            }
+
+            Button {
+                ChromaClipboard.copy(mcpServer.openAPIURLString)
+                message = "Copied OpenAPI 3.1 schema URL (\(mcpServer.openAPIURLString)) to clipboard."
+            } label: {
+                Label("Copy ChatGPT OpenAPI URL", systemImage: "network")
+            }
+        } header: {
+            Text("AI & MCP Integration")
+        } footer: {
+            Text("Exposes your profiles, RSS/RSSHub feeds, unread articles, full reader text, bookmarks, and write actions to Claude, Gemini, Antigravity, and ChatGPT over loopback HTTP + OpenAPI 3.1.")
+        }
+    }
+
+    private func maskedToken(_ token: String) -> String {
+        guard token.count > 12 else { return token }
+        return "\(token.prefix(8))••••••••\(token.suffix(4))"
     }
 
     private func importOPML(_ result: Result<URL, Error>) async {

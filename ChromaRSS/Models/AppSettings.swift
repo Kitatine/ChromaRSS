@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import Security
 import ChromaRSSCore
 
 @MainActor
@@ -19,6 +20,9 @@ final class AppSettings {
         static let readerFontScale = "readerFontScale"
         static let rssHubInstanceURL = "rssHubInstanceURL"
         static let migratedBlockedRSSHubDefaultV1 = "didMigrateBlockedRSSHubDefaultV1"
+        static let mcpBridgeEnabled = "mcpBridgeEnabled"
+        static let mcpBridgePort = "mcpBridgePort"
+        static let mcpAuthToken = "mcpAuthToken"
     }
 
     var defaultOpenInExtensionBrowser: Bool {
@@ -57,8 +61,23 @@ final class AppSettings {
     var rssHubInstanceURL: String {
         didSet { UserDefaults.standard.set(rssHubInstanceURL, forKey: Key.rssHubInstanceURL) }
     }
+    var mcpBridgeEnabled: Bool {
+        didSet { UserDefaults.standard.set(mcpBridgeEnabled, forKey: Key.mcpBridgeEnabled) }
+    }
+    var mcpBridgePort: Int {
+        didSet { UserDefaults.standard.set(mcpBridgePort, forKey: Key.mcpBridgePort) }
+    }
+    var mcpAuthToken: String {
+        didSet { UserDefaults.standard.set(mcpAuthToken, forKey: Key.mcpAuthToken) }
+    }
 
     init() {
+        #if os(macOS)
+        let defaultMCPEnabled = true
+        #else
+        let defaultMCPEnabled = false
+        #endif
+
         let d = UserDefaults.standard
         d.register(defaults: [
             Key.openInExtension: true,
@@ -72,7 +91,9 @@ final class AppSettings {
             Key.accentStyle: AccentStyle.indigo.rawValue,
             Key.autoTranslateInReader: false,
             Key.readerFontScale: 1.0,
-            Key.rssHubInstanceURL: RSSHubResolver.defaultInstanceURL
+            Key.rssHubInstanceURL: RSSHubResolver.defaultInstanceURL,
+            Key.mcpBridgeEnabled: defaultMCPEnabled,
+            Key.mcpBridgePort: 41937
         ])
         defaultOpenInExtensionBrowser = d.bool(forKey: Key.openInExtension)
         autoGrantExtensionPermissions = d.bool(forKey: Key.autoGrant)
@@ -99,6 +120,18 @@ final class AppSettings {
             d.set(true, forKey: Key.migratedBlockedRSSHubDefaultV1)
         }
         rssHubInstanceURL = savedRSSHub.isEmpty ? RSSHubResolver.defaultInstanceURL : savedRSSHub
+        mcpBridgeEnabled = d.bool(forKey: Key.mcpBridgeEnabled)
+        let savedMCPPort = d.integer(forKey: Key.mcpBridgePort)
+        mcpBridgePort = (savedMCPPort > 1024 && savedMCPPort <= 65535) ? savedMCPPort : 41937
+
+        let existingToken = d.string(forKey: Key.mcpAuthToken)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if existingToken.count >= 16 {
+            mcpAuthToken = existingToken
+        } else {
+            let freshToken = Self.generateToken()
+            mcpAuthToken = freshToken
+            d.set(freshToken, forKey: Key.mcpAuthToken)
+        }
 
         let args = CommandLine.arguments
         if let raw = Self.launchValue("--sim-surface", in: args), let override = SurfaceStyle(rawValue: raw) {
@@ -113,6 +146,25 @@ final class AppSettings {
         if let raw = Self.launchValue("--sim-layout", in: args), let override = StreamLayoutMode(rawValue: raw) {
             streamLayout = override
         }
+        if args.contains("--sim-enable-mcp") {
+            mcpBridgeEnabled = true
+        }
+        if let raw = Self.launchValue("--sim-mcp-port", in: args), let overridePort = Int(raw), overridePort > 1024, overridePort <= 65535 {
+            mcpBridgePort = overridePort
+        }
+    }
+
+    func regenerateMCPAuthToken() {
+        mcpAuthToken = Self.generateToken()
+    }
+
+    private static func generateToken() -> String {
+        var bytes = [UInt8](repeating: 0, count: 16)
+        let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        if status == errSecSuccess {
+            return bytes.map { String(format: "%02x", $0) }.joined()
+        }
+        return UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
     }
 
     static func launchValue(_ flag: String, in args: [String] = CommandLine.arguments) -> String? {
