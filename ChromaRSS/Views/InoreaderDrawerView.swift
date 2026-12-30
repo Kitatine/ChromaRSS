@@ -38,6 +38,7 @@ struct InoreaderDrawerView: View {
     @State private var propertiesFeed: Feed?
     @State private var chooseFolderFeed: Feed?
     @State private var pendingUnfollowFeed: Feed?
+    @State private var showReadingHeatmap = false
     @State private var toastMessage: String?
     @State private var hasAppliedLaunchArgs = false
 
@@ -96,6 +97,13 @@ struct InoreaderDrawerView: View {
 
             ScrollView {
                 LazyVStack(spacing: 0) {
+                    ReadingHeatmapCompactCard {
+                        showReadingHeatmap = true
+                    }
+                    .padding(.horizontal, ChromaSpacing.m)
+                    .padding(.top, ChromaSpacing.xs)
+                    .padding(.bottom, 4)
+
                     smartStreamsSection(stats: stats)
 
                     Divider()
@@ -204,6 +212,7 @@ struct InoreaderDrawerView: View {
         }
         .shadow(color: Color.black.opacity(isDark ? 0.45 : 0.16), radius: 22, x: 6, y: 0)
         .sheet(isPresented: $showAddFeed) { AddFeedSheet() }
+        .sheet(isPresented: $showReadingHeatmap) { ReadingHeatmapSheet() }
         .sheet(item: $manageGroupTarget) { ManageGroupSheet(target: $0) }
         .sheet(item: $propertiesFeed) { feed in
             FeedPropertiesSheet(feed: feed) { target in
