@@ -2,6 +2,9 @@ import SwiftUI
 import SwiftData
 import UniformTypeIdentifiers
 import ChromaRSSCore
+#if os(iOS)
+import UIKit
+#endif
 
 /// Inoreader-inspired slide-out sidebar drawer with profile switcher, smart streams,
 /// pinned feeds, collapsible folder accordions, and right-swipe 6-action feed controls.
@@ -307,7 +310,6 @@ struct InoreaderDrawerView: View {
         .onDisappear {
             gestureGate?.isRowSwipeActive = false
             gestureGate?.hasExpandedActions = false
-            gestureGate?.didBlockCurrentDrawerDrag = false
         }
     }
 
@@ -1066,7 +1068,7 @@ private struct DrawerFeedRowView<MenuContent: View, TrayContent: View>: View {
     @ViewBuilder let contextMenu: () -> MenuContent
     @ViewBuilder let actionTray: () -> TrayContent
 
-    @GestureState private var dragOffset: CGFloat = 0
+    @State private var dragOffset: CGFloat = 0
     @State private var suppressTapUntil: Date = .distantPast
 
     var body: some View {
@@ -1163,7 +1165,6 @@ private struct DrawerFeedRowView<MenuContent: View, TrayContent: View>: View {
                         : (isSelected ? accentColor.opacity(isDark ? 0.16 : 0.11) : Color.clear)
                 )
                 .offset(x: dragOffset)
-                .animation(.interactiveSpring(response: 0.26, dampingFraction: 0.86), value: dragOffset)
             }
             .contentShape(Rectangle())
             .contextMenu { contextMenu() }
@@ -1175,45 +1176,44 @@ private struct DrawerFeedRowView<MenuContent: View, TrayContent: View>: View {
         }
         .clipped()
         .contentShape(Rectangle())
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 12, coordinateSpace: .local)
-                .updating($dragOffset) { value, state, _ in
-                    guard let offset = FeedRowSwipePolicy.horizontalOffset(
-                        dx: Double(value.translation.width),
-                        dy: Double(value.translation.height)
-                    ) else {
-                        return
-                    }
-                    if state == 0 {
-                        MainActor.assumeIsolated {
-                            gestureGate?.isRowSwipeActive = true
-                        }
-                    }
-                    state = CGFloat(offset)
-                }
-                .onEnded { value in
-                    let dx = Double(value.translation.width)
-                    let dy = Double(value.translation.height)
-                    let predictedDX = Double(value.predictedEndTranslation.width)
-                    if FeedRowSwipePolicy.shouldToggleActions(
-                        dx: dx,
-                        dy: dy,
+        #if os(iOS)
+        .gesture(
+            HorizontalPanGesture(
+                requireLeftward: false,
+                onChanged: { dx, _ in
+                    gestureGate?.isRowSwipeActive = true
+                    let clamped = max(-64.0, min(64.0, Double(dx) * 0.55))
+                    dragOffset = CGFloat(clamped)
+                },
+                onEnded: { dx, dy, vx in
+                    let predictedDX = Double(dx) + Double(vx) * 0.15
+                    let shouldToggle = FeedRowSwipePolicy.shouldToggleActions(
+                        dx: Double(dx),
+                        dy: Double(dy),
                         predictedDX: predictedDX,
                         isCurrentlyOpen: isActionsOpen
-                    ) {
-                        suppressTapUntil = Date().addingTimeInterval(0.35)
-                        onToggleActions()
+                    )
+                    gestureGate?.isRowSwipeActive = false
+                    withAnimation(.interactiveSpring(response: 0.26, dampingFraction: 0.86)) {
+                        dragOffset = 0
                     }
-                    MainActor.assumeIsolated {
-                        gestureGate?.isRowSwipeActive = false
+                    if shouldToggle {
+                        suppressTapUntil = Date().addingTimeInterval(0.35)
+                        let toggle = onToggleActions
+                        DispatchQueue.main.async {
+                            toggle()
+                        }
+                    }
+                },
+                onCancelled: {
+                    gestureGate?.isRowSwipeActive = false
+                    withAnimation(.interactiveSpring(response: 0.26, dampingFraction: 0.86)) {
+                        dragOffset = 0
                     }
                 }
+            )
         )
-        .onChange(of: dragOffset) { _, newValue in
-            if newValue == 0 {
-                gestureGate?.isRowSwipeActive = false
-            }
-        }
+        #endif
         .onChange(of: isActionsOpen) { _, newValue in
             if !newValue {
                 gestureGate?.isRowSwipeActive = false
@@ -1256,3 +1256,67 @@ struct FolderReorderDropDelegate: DropDelegate {
         return true
     }
 }
+
+#if os(iOS)
+/// Native UIPanGestureRecognizer wrapper that locks to horizontal pans only in `gestureRecognizerShouldBegin`,
+/// ensuring vertical `ScrollView` scrolling is never intercepted or stalled.
+struct HorizontalPanGesture: UIGestureRecognizerRepresentable {
+    var requireLeftward: Bool = false
+    var shouldBegin: (() -> Bool)? = nil
+    var onChanged: (CGFloat, CGFloat) -> Void
+    var onEnded: (CGFloat, CGFloat, CGFloat) -> Void
+    var onCancelled: () -> Void
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var parent: HorizontalPanGesture
+
+        init(parent: HorizontalPanGesture) {
+            self.parent = parent
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            if let shouldBegin = parent.shouldBegin, !shouldBegin() {
+                return false
+            }
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer else {
+                return false
+            }
+            let velocity = pan.velocity(in: pan.view)
+            if parent.requireLeftward && velocity.x >= 0 {
+                return false
+            }
+            return abs(velocity.x) > abs(velocity.y) * 1.5 && abs(velocity.x) > 12
+        }
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.maximumNumberOfTouches = 1
+        pan.delegate = context.coordinator
+        return pan
+    }
+
+    func updateUIGestureRecognizer(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        context.coordinator.parent = self
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        let translation = recognizer.translation(in: recognizer.view)
+        let velocity = recognizer.velocity(in: recognizer.view)
+        switch recognizer.state {
+        case .began, .changed:
+            context.coordinator.parent.onChanged(translation.x, translation.y)
+        case .ended:
+            context.coordinator.parent.onEnded(translation.x, translation.y, velocity.x)
+        case .cancelled, .failed:
+            context.coordinator.parent.onCancelled()
+        default:
+            break
+        }
+    }
+}
+#endif
