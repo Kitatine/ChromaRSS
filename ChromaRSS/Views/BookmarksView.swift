@@ -605,8 +605,7 @@ struct BookmarksView: View {
         if selectedBookmark?.wrappedValue?.id == item.id {
             selectedBookmark?.wrappedValue = nil
         }
-        modelContext.delete(item)
-        try? modelContext.save()
+        QuickBookmarkHelper.deleteBookmark(item, in: modelContext)
     }
 
     private func importStarredArticles() {
