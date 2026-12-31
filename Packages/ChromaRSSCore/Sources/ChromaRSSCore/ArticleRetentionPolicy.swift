@@ -7,6 +7,7 @@ public struct ArticleRetentionCandidate: Equatable, Sendable {
     public let isRead: Bool
     public let isStarred: Bool
     public let isBookmarked: Bool
+    public let isStillListed: Bool
 
     public init(
         id: String,
@@ -14,7 +15,8 @@ public struct ArticleRetentionCandidate: Equatable, Sendable {
         sortDate: Date,
         isRead: Bool,
         isStarred: Bool,
-        isBookmarked: Bool
+        isBookmarked: Bool,
+        isStillListed: Bool = false
     ) {
         self.id = id
         self.feedURL = feedURL
@@ -22,6 +24,7 @@ public struct ArticleRetentionCandidate: Equatable, Sendable {
         self.isRead = isRead
         self.isStarred = isStarred
         self.isBookmarked = isBookmarked
+        self.isStillListed = isStillListed
     }
 }
 
