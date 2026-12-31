@@ -157,6 +157,43 @@ final class FeedXMLDelegate: NSObject, XMLParserDelegate {
     private var text = ""
     private var inItem = false
     private var cur = Builder()
+    private var xhtml: XHTMLCapture?
+
+    /// Atom `type="xhtml"` constructs carry real child elements, so their markup is rebuilt as HTML text.
+    private struct XHTMLCapture {
+        private static let voidElements: Set<String> = [
+            "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"
+        ]
+
+        let depth: Int
+        var html = ""
+
+        mutating func open(_ name: String, attributes: [String: String]) {
+            html += "<" + Self.localName(name)
+            for (key, value) in attributes.sorted(by: { $0.key < $1.key }) where !key.hasPrefix("xmlns") {
+                html += " \(key)=\"\(Self.escape(value))\""
+            }
+            html += ">"
+        }
+
+        mutating func close(_ name: String) {
+            let local = Self.localName(name)
+            if !Self.voidElements.contains(local.lowercased()) { html += "</\(local)>" }
+        }
+
+        mutating func append(_ string: String) { html += Self.escape(string) }
+
+        private static func localName(_ name: String) -> String {
+            name.split(separator: ":").last.map(String.init) ?? name
+        }
+
+        private static func escape(_ s: String) -> String {
+            s.replacingOccurrences(of: "&", with: "&amp;")
+                .replacingOccurrences(of: "<", with: "&lt;")
+                .replacingOccurrences(of: ">", with: "&gt;")
+                .replacingOccurrences(of: "\"", with: "&quot;")
+        }
+    }
 
     init(baseURL: URL?) { self.baseURL = baseURL }
 
@@ -170,7 +207,15 @@ final class FeedXMLDelegate: NSObject, XMLParserDelegate {
         let n = canonicalName(elementName)
         let parent = path.last ?? ""
         path.append(n)
+        if xhtml != nil {
+            xhtml?.open(elementName, attributes: attributeDict)
+            return
+        }
         text = ""
+        if parent == "entry", ["title", "summary", "content"].contains(n), attributeDict["type"]?.lowercased() == "xhtml" {
+            xhtml = XHTMLCapture(depth: path.count)
+            return
+        }
         switch n {
         case "rss", "rdf:rdf": format = .rss
         case "feed": format = .atom; isAtom = true
@@ -214,14 +259,27 @@ final class FeedXMLDelegate: NSObject, XMLParserDelegate {
         }
     }
 
-    func parser(_ parser: XMLParser, foundCharacters string: String) { text += string }
+    func parser(_ parser: XMLParser, foundCharacters string: String) { append(string) }
 
     func parser(_ parser: XMLParser, foundCDATA CDATABlock: Data) {
-        text += String(data: CDATABlock, encoding: .utf8) ?? ""
+        append(String(data: CDATABlock, encoding: .utf8) ?? "")
+    }
+
+    private func append(_ string: String) {
+        if xhtml != nil { xhtml?.append(string) } else { text += string }
     }
 
     func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
         let n = canonicalName(elementName)
+        if let capture = xhtml {
+            guard path.count == capture.depth else {
+                xhtml?.close(elementName)
+                path.removeLast()
+                return
+            }
+            text = n == "title" ? HTMLTextExtractor.plainText(from: capture.html, maxLength: 0) : capture.html
+            xhtml = nil
+        }
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let parent = path.count >= 2 ? path[path.count - 2] : ""
         defer { path.removeLast(); text = "" }
