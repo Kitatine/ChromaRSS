@@ -191,6 +191,17 @@ def apple_ts_to_iso(ts: float | int | None) -> str | None:
         return None
 
 
+def decode_tags(storage: str | None) -> list[str]:
+    """Decode the JSON string array that the app's BookmarkTagCodec writes to ZTAGSSTORAGE."""
+    try:
+        decoded = json.loads(storage or "[]")
+    except ValueError:
+        return []
+    if not isinstance(decoded, list):
+        return []
+    return [tag.strip() for tag in decoded if isinstance(tag, str) and tag.strip()]
+
+
 def _candidate_app_support_dirs() -> list[Path]:
     env_dir = os.environ.get("CHROMARSS_APP_SUPPORT_DIR")
     if env_dir:
@@ -539,7 +550,7 @@ class OfflineSQLiteReader:
 
         matched: list[dict[str, Any]] = []
         for r in rows:
-            raw_tags = [t.strip() for t in (r["ZTAGSSTORAGE"] or "").split("\n") if t.strip()]
+            raw_tags = decode_tags(r["ZTAGSSTORAGE"])
             snippet = (r["ZSNIPPETTEXT"] or "").strip()
             is_snippet = bool(snippet)
             if snippets_only and not is_snippet:
