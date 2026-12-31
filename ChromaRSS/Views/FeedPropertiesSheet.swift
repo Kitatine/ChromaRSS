@@ -395,9 +395,13 @@ struct FeedPropertiesSheet: View {
             Button {
                 Task {
                     isRefreshing = true
-                    try? await sync.refresh(feed: feed, in: modelContext)
-                    isRefreshing = false
-                    showCopiedNotice("Feed refreshed")
+                    defer { isRefreshing = false }
+                    do {
+                        try await sync.refresh(feed: feed, in: modelContext)
+                        showCopiedNotice("Feed refreshed")
+                    } catch {
+                        showCopiedNotice("Couldn't refresh: \(error.localizedDescription)")
+                    }
                 }
             } label: {
                 HStack {
