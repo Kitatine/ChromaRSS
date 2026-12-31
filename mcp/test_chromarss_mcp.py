@@ -97,8 +97,8 @@ def _create_sample_store(app_support_dir: Path) -> Path:
                                    ZTAGSSTORAGE, ZTITLE, ZURL, ZID)
         VALUES
         (1, 780000300.0, 'Key architecture takeaway', 'Streamable HTTP unifies local & remote MCP servers.',
-         'AI Weekly', 'ai\nmcp', 'MCP Architecture Note', 'https://example.com/post-1', ?),
-        (2, 780000050.0, NULL, NULL, 'Swift Org', 'swift\nios', 'Swift 6 Concurrency', 'https://swift.org/concurrency', ?)
+         'AI Weekly', '["ai","mcp"]', 'MCP Architecture Note', 'https://example.com/post-1', ?),
+        (2, 780000050.0, NULL, NULL, 'Swift Org', '["swift","ios"]', 'Swift 6 Concurrency', 'https://swift.org/concurrency', ?)
         """,
         (uuid.uuid4().bytes, uuid.uuid4().bytes),
     )
@@ -207,6 +207,7 @@ class ChromaRSSMCPTests(unittest.TestCase):
             b_sc = bookmarks["result"]["structuredContent"]
             self.assertEqual(b_sc["count"], 1)
             self.assertEqual(b_sc["bookmarks"][0]["title"], "MCP Architecture Note")
+            self.assertEqual(b_sc["bookmarks"][0]["tags"], ["ai", "mcp"])
 
             write_err = server.handle_message(
                 {
