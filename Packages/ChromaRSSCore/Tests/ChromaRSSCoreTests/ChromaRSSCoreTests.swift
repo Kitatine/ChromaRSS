@@ -149,6 +149,20 @@ final class FeedParserTests: XCTestCase {
         XCTAssertNotNil(article.publishedAt)
     }
 
+    func testRSSPermalinkGuidIsUsedWhenLinkIsMissing() throws {
+        let xml = """
+        <rss version="2.0"><channel><title>T</title>
+          <item><title>Default</title><guid>https://p.example/1</guid></item>
+          <item><title>Explicit</title><guid isPermaLink="true">https://p.example/2</guid></item>
+          <item><title>Opaque</title><guid isPermaLink="false">https://p.example/3</guid></item>
+          <item><title>Not a URL</title><guid>post-4</guid></item>
+          <item><title>Has link</title><link>https://p.example/5</link><guid>https://p.example/?p=5</guid></item>
+        </channel></rss>
+        """
+        let feed = try FeedParser.parse(data: Data(xml.utf8), baseURL: URL(string: "https://p.example/feed")!)
+        XCTAssertEqual(feed.articles.map(\.link), ["https://p.example/1", "https://p.example/2", "", "", "https://p.example/5"])
+    }
+
     func testHTMLIsRejected() {
         XCTAssertThrowsError(try FeedParser.parse(data: Data("<html><body>hi</body></html>".utf8)))
         XCTAssertThrowsError(try FeedParser.parse(data: Data()))
