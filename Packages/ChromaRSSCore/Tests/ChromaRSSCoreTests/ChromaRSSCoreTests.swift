@@ -102,6 +102,26 @@ final class FeedParserTests: XCTestCase {
         XCTAssertEqual(feed.articles[0].guid, "https://r.example/1")
     }
 
+    func testAtomSourceLinkDoesNotReplaceEntryLink() throws {
+        let xml = """
+        <feed xmlns="http://www.w3.org/2005/Atom">
+          <title>Planet</title>
+          <entry>
+            <id>e1</id>
+            <title>Post</title>
+            <link rel="alternate" href="https://author.example/post"/>
+            <source>
+              <title>Author Blog</title>
+              <link rel="alternate" href="https://author.example/"/>
+            </source>
+          </entry>
+        </feed>
+        """
+        let article = try XCTUnwrap(FeedParser.parse(data: Data(xml.utf8)).articles.first)
+        XCTAssertEqual(article.link, "https://author.example/post")
+        XCTAssertEqual(article.title, "Post")
+    }
+
     func testHTMLIsRejected() {
         XCTAssertThrowsError(try FeedParser.parse(data: Data("<html><body>hi</body></html>".utf8)))
         XCTAssertThrowsError(try FeedParser.parse(data: Data()))
