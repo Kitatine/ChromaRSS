@@ -272,7 +272,9 @@ enum NativeReaderHTMLBuilder {
     private static let emptySelfClosingRegex = try? NSRegularExpression(pattern: "(?is)<(script|style|iframe|link|meta|input)[^>]*/?>")
     private static let eventAttrRegex = try? NSRegularExpression(pattern: #"(?is)\s+on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)"#)
     private static let fixedDimAttrRegex = try? NSRegularExpression(pattern: #"(?is)\s+(width|height|style|class|id)\s*=\s*("[^"]*"|'[^']*')"#)
-    private static let firstTagRegex = try? NSRegularExpression(pattern: #"(?is)<(p|div|h[1-6]|ul|ol|blockquote|pre|article|section|figure)\b"#)
+    private static let firstTagRegex = try? NSRegularExpression(pattern: #"(?is)<(p|div|h[1-6]|ul|ol|blockquote|pre|article|section|figure|table|dl)\b"#)
+    private static let inlineTagRegex = try? NSRegularExpression(pattern: #"(?is)<(a|abbr|audio|b|br|cite|code|del|em|i|img|ins|kbd|mark|picture|q|s|small|span|strong|sub|sup|u|video)(\s[^>]*)?/?>"#)
+    private static let blankLineRegex = try? NSRegularExpression(pattern: #"\r?\n[ \t]*\r?\n\s*"#)
 
     @MainActor
     static func buildHTML(
@@ -712,15 +714,11 @@ enum NativeReaderHTMLBuilder {
     )
 
     private static func cleanMarkupOrPlain(_ candidate: String) -> String? {
-        let hasBlockMarkup: Bool
-        if let firstTagRegex {
-            let range = NSRange(location: 0, length: (candidate as NSString).length)
-            hasBlockMarkup = firstTagRegex.firstMatch(in: candidate, range: range) != nil
-        } else {
-            hasBlockMarkup = false
-        }
+        let range = NSRange(location: 0, length: (candidate as NSString).length)
+        let hasBlockMarkup = firstTagRegex?.firstMatch(in: candidate, range: range) != nil
+        let hasInlineMarkup = inlineTagRegex?.firstMatch(in: candidate, range: range) != nil
 
-        if hasBlockMarkup {
+        if hasBlockMarkup || hasInlineMarkup {
             var cleaned = promoteLazyImages(in: candidate)
             cleaned = replace(cleaned, regex: scriptStyleRegex, with: "")
             cleaned = replace(cleaned, regex: emptySelfClosingRegex, with: "")
@@ -729,7 +727,8 @@ enum NativeReaderHTMLBuilder {
 
             let plainVisible = HTMLTextExtractor.plainText(from: cleaned, maxLength: 0).trimmingCharacters(in: .whitespacesAndNewlines)
             if !plainVisible.isEmpty || cleaned.localizedCaseInsensitiveContains("<img") {
-                return cleaned
+                guard !hasBlockMarkup else { return cleaned }
+                return "<p>" + replace(cleaned, regex: blankLineRegex, with: "</p>\n<p>") + "</p>"
             }
             return nil
         }
