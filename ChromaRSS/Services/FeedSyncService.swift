@@ -280,6 +280,7 @@ final class FeedSyncService {
         var succeededCount = 0
         var totalArticleChanges = 0
         var dirty = false
+        var listedKeysByFeedURL: [String: Set<String>] = [:]
         for outcome in outcomes {
             let url = outcome.url
             let feed = feedByURL[url]
@@ -290,6 +291,9 @@ final class FeedSyncService {
                 feedErrors.removeValue(forKey: errorKey)
                 if let feed {
                     let prevUpdated = feed.lastUpdated
+                    listedKeysByFeedURL[url] = Set(parsed.articles.map {
+                        Article.makeUniqueKey(profileID: feed.profileID, feedURL: url, guid: $0.guid)
+                    })
                     let changed = apply(parsed, to: feed, in: context)
                     totalArticleChanges += changed
                     if changed > 0 || feed.lastUpdated != prevUpdated {
@@ -313,7 +317,11 @@ final class FeedSyncService {
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(500))
                 guard let self, self.refreshGeneration == startGeneration else { return }
-                let prunedCount = self.pruneOldArticles(profileID: targetProfileID, in: context)
+                let prunedCount = self.pruneOldArticles(
+                    listedKeysByFeedURL: listedKeysByFeedURL,
+                    profileID: targetProfileID,
+                    in: context
+                )
                 if prunedCount > 0 {
                     try? context.save()
                 }
@@ -341,8 +349,13 @@ final class FeedSyncService {
         }
     }
 
+    /// Prunes only feeds present in `listedKeysByFeedURL`. A feed that failed to refresh has an unknown listing.
     @discardableResult
-    func pruneOldArticles(profileID: String = FeedProfile.defaultID, in context: ModelContext) -> Int {
+    func pruneOldArticles(
+        listedKeysByFeedURL: [String: Set<String>],
+        profileID: String = FeedProfile.defaultID,
+        in context: ModelContext
+    ) -> Int {
         let pid = profileID
         guard let allArticles = try? context.fetch(FetchDescriptor<Article>(predicate: #Predicate { $0.profileID == pid })),
               !allArticles.isEmpty else {
@@ -355,7 +368,8 @@ final class FeedSyncService {
                 .filter { !$0.isEmpty }
         )
 
-        let candidates = allArticles.map { article in
+        let candidates = allArticles.compactMap { article -> ArticleRetentionCandidate? in
+            guard let listedKeys = listedKeysByFeedURL[article.feedURL] else { return nil }
             let key = BookmarkMergeLogic.canonicalURLKey(for: article.link)
             return ArticleRetentionCandidate(
                 id: article.uniqueKey,
@@ -363,7 +377,8 @@ final class FeedSyncService {
                 sortDate: article.sortDate,
                 isRead: article.isRead,
                 isStarred: article.isStarred,
-                isBookmarked: !key.isEmpty && bookmarkedKeys.contains(key)
+                isBookmarked: !key.isEmpty && bookmarkedKeys.contains(key),
+                isStillListed: listedKeys.contains(article.uniqueKey)
             )
         }
         let doomedIDs = ArticleRetentionPolicy.idsToPrune(from: candidates)

@@ -33,7 +33,8 @@ public enum ArticleRetentionPolicy {
     public static let defaultMaxReadArticlesPerFeed = 200
 
     /// Returns IDs of old or excess read articles eligible for pruning.
-    /// Never prunes unread, starred, or bookmarked articles.
+    /// Never prunes unread, starred, or bookmarked articles, or articles their feed still lists:
+    /// the next refresh would insert those again as unread.
     public static func idsToPrune(
         from candidates: [ArticleRetentionCandidate],
         now: Date = Date(),
@@ -58,7 +59,7 @@ public enum ArticleRetentionPolicy {
                 return lhs.id < rhs.id
             }
             for (index, item) in sorted.enumerated() {
-                if index >= perFeedLimit || item.sortDate < cutoff {
+                if !item.isStillListed, index >= perFeedLimit || item.sortDate < cutoff {
                     doomed.insert(item.id)
                 }
             }
