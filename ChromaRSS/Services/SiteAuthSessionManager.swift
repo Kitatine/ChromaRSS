@@ -34,9 +34,11 @@ final class SiteAuthSessionManager: NSObject, WKNavigationDelegate {
 
     func usesWebSession(for url: URL) -> Bool {
         guard let domain = normalizedDomain(for: url) else { return false }
-        return webSessionDomains.contains { saved in
-            domain == saved || domain.hasSuffix("." + saved) || saved.hasSuffix("." + domain)
-        }
+        return webSessionDomains.contains { Self.sharesSession(domain, $0) }
+    }
+
+    private static func sharesSession(_ lhs: String, _ rhs: String) -> Bool {
+        lhs == rhs || lhs.hasSuffix("." + rhs) || rhs.hasSuffix("." + lhs)
     }
 
     func setUsesWebSession(_ enabled: Bool, for url: URL) {
@@ -44,9 +46,7 @@ final class SiteAuthSessionManager: NSObject, WKNavigationDelegate {
         if enabled {
             webSessionDomains.insert(domain)
         } else {
-            webSessionDomains = webSessionDomains.filter { saved in
-                !(domain == saved || domain.hasSuffix("." + saved))
-            }
+            webSessionDomains = webSessionDomains.filter { !Self.sharesSession(domain, $0) }
         }
         UserDefaults.standard.set(Array(webSessionDomains).sorted(), forKey: Key.webSessionDomains)
     }
