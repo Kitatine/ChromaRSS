@@ -237,6 +237,21 @@ enum QuickBookmarkHelper {
         return mergedCount
     }
 
+    static func deleteBookmark(_ bookmark: BookmarkItem, in modelContext: ModelContext) {
+        if !bookmark.isSnippet {
+            let key = canonicalKey(for: bookmark.url)
+            let pid = bookmark.profileID
+            let starred = (try? modelContext.fetch(
+                FetchDescriptor<Article>(predicate: #Predicate { $0.profileID == pid && $0.isStarred })
+            )) ?? []
+            for article in starred where !key.isEmpty && canonicalKey(for: normalizedURLString(for: article)) == key {
+                article.isStarred = false
+            }
+        }
+        modelContext.delete(bookmark)
+        try? modelContext.save()
+    }
+
     static func removePageBookmarks(for article: Article, in modelContext: ModelContext) {
         let normalizedURL = normalizedURLString(for: article)
         let matches = findPageBookmarks(for: normalizedURL, profileID: article.profileID, in: modelContext)
@@ -278,7 +293,7 @@ enum QuickBookmarkHelper {
             return (false, nil)
         }
 
-        if article.isStarred && normalizedURL.isEmpty {
+        if article.isStarred {
             article.isStarred = false
             try? modelContext.save()
             return (false, nil)
