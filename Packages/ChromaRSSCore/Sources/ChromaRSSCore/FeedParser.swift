@@ -168,6 +168,7 @@ final class FeedXMLDelegate: NSObject, XMLParserDelegate {
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
                 qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
         let n = canonicalName(elementName)
+        let parent = path.last ?? ""
         path.append(n)
         text = ""
         switch n {
@@ -180,6 +181,7 @@ final class FeedXMLDelegate: NSObject, XMLParserDelegate {
             guard let href = attributeDict["href"] else { break }
             let rel = (attributeDict["rel"] ?? "alternate").lowercased()
             if inItem {
+                guard parent == "item" || parent == "entry" else { break }
                 if rel == "replies" {
                     if cur.commentsURL == nil {
                         cur.commentsURL = FeedParser.resolve(href, base: baseURL)
