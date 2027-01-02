@@ -133,6 +133,7 @@ public enum FeedParser {
 final class FeedXMLDelegate: NSObject, XMLParserDelegate {
     struct Builder {
         var guid: String?
+        var guidIsPermalink = false
         var title = ""
         var link: String?
         var author: String?
@@ -240,6 +241,8 @@ final class FeedXMLDelegate: NSObject, XMLParserDelegate {
             } else if rel == "alternate" {
                 siteURL = FeedParser.resolve(href, base: baseURL)
             }
+        case "guid":
+            cur.guidIsPermalink = attributeDict["isPermaLink"]?.lowercased() != "false"
         case "enclosure":
             if inItem, let url = attributeDict["url"] {
                 let type = (attributeDict["type"] ?? "").lowercased()
@@ -315,9 +318,15 @@ final class FeedXMLDelegate: NSObject, XMLParserDelegate {
         }
     }
 
+    private func permalinkFromGUID() -> String? {
+        guard cur.guidIsPermalink, let guid = cur.guid,
+              let scheme = URL(string: guid)?.scheme?.lowercased(), ["http", "https"].contains(scheme) else { return nil }
+        return guid
+    }
+
     private func finalizeItem() {
         let date = DateParser.parse(cur.published) ?? DateParser.parse(cur.updated)
-        let link = cur.link ?? ""
+        let link = cur.link ?? permalinkFromGUID() ?? ""
         let guid = cur.guid ?? FeedParser.fallbackGUID(link: link, title: cur.title, date: date)
         let image = cur.image ?? FeedParser.firstImage(in: cur.content) ?? FeedParser.firstImage(in: cur.summary)
         articles.append(ParsedArticle(
