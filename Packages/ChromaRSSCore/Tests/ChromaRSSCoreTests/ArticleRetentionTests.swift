@@ -17,6 +17,18 @@ final class ArticleRetentionTests: XCTestCase {
         XCTAssertEqual(pruned, Set(["read-old"]))
     }
 
+    func testNeverPrunesReadArticlesTheFeedStillLists() {
+        let now = Date(timeIntervalSince1970: 1_765_000_000)
+        let veryOld = now.addingTimeInterval(-90 * 86_400)
+        let candidates = [
+            ArticleRetentionCandidate(id: "listed", feedURL: "https://a.com/rss", sortDate: veryOld, isRead: true, isStarred: false, isBookmarked: false, isStillListed: true),
+            ArticleRetentionCandidate(id: "dropped", feedURL: "https://a.com/rss", sortDate: veryOld, isRead: true, isStarred: false, isBookmarked: false, isStillListed: false)
+        ]
+
+        XCTAssertEqual(ArticleRetentionPolicy.idsToPrune(from: candidates, now: now), ["dropped"])
+        XCTAssertEqual(ArticleRetentionPolicy.idsToPrune(from: candidates, now: now, maxReadArticlesPerFeed: 0), ["dropped"])
+    }
+
     func testPrunesReadArticlesOlderThanMaxAgeDays() {
         let now = Date(timeIntervalSince1970: 1_765_000_000)
         let fresh = now.addingTimeInterval(-5 * 86_400)
