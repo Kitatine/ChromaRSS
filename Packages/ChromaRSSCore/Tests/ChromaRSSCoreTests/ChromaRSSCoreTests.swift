@@ -122,6 +122,33 @@ final class FeedParserTests: XCTestCase {
         XCTAssertEqual(article.title, "Post")
     }
 
+    func testAtomXHTMLContentKeepsMarkup() throws {
+        let xml = """
+        <feed xmlns="http://www.w3.org/2005/Atom">
+          <title>XHTML Blog</title>
+          <entry>
+            <id>x1</id>
+            <title type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml">Hello <em>world</em></div></title>
+            <link href="https://x.example/1"/>
+            <summary type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml"><b>Short</b> version</div></summary>
+            <content type="xhtml">
+              <xh:div xmlns:xh="http://www.w3.org/1999/xhtml"><xh:p>One &lt; two<xh:br/>and <xh:a href="https://x.example/?a=1&amp;b=2">link</xh:a></xh:p><xh:img src="https://x.example/i.png"/></xh:div>
+            </content>
+            <updated>2025-06-11T12:00:00Z</updated>
+          </entry>
+        </feed>
+        """
+        let article = try XCTUnwrap(FeedParser.parse(data: Data(xml.utf8)).articles.first)
+        XCTAssertEqual(article.title, "Hello world")
+        XCTAssertEqual(article.summary, "<div><b>Short</b> version</div>")
+        XCTAssertEqual(
+            article.contentHTML,
+            "<div><p>One &lt; two<br>and <a href=\"https://x.example/?a=1&amp;b=2\">link</a></p><img src=\"https://x.example/i.png\"></div>"
+        )
+        XCTAssertEqual(article.imageURL, "https://x.example/i.png")
+        XCTAssertNotNil(article.publishedAt)
+    }
+
     func testHTMLIsRejected() {
         XCTAssertThrowsError(try FeedParser.parse(data: Data("<html><body>hi</body></html>".utf8)))
         XCTAssertThrowsError(try FeedParser.parse(data: Data()))
