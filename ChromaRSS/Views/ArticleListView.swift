@@ -433,14 +433,21 @@ struct ArticleListView: View {
                 }
             }
             ToolbarItemGroup(placement: .chromaTrailing) {
-                ReadingHeatmapToolbarButton {
-                    showReadingHeatmap = true
-                }
                 AddFeedToolbarButton()
-                AppearanceMenuButton()
                 Menu {
-                    Button { showAddFeed = true } label: {
-                        Label("Subscribe to Feed…", systemImage: "plus.circle")
+                    Button { Task { await refresh() } } label: {
+                        Label("Refresh", systemImage: "arrow.clockwise")
+                    }
+                    Button { markAllScopedAsRead() } label: {
+                        Label("Mark All as Read", systemImage: "checkmark.circle")
+                    }
+                    Divider()
+                    AppearanceMenuButton()
+                    if settings.showReadingActivity {
+                        Button { showReadingHeatmap = true } label: {
+                            let today = ReadingActivityStore.shared.summary(weeks: 1).todayCount
+                            Label("Reading Heatmap · \(today) today", systemImage: "square.grid.2x2")
+                        }
                     }
                     if enableGroupSwitcher {
                         Button { manageGroupTarget = .createNew } label: {
@@ -455,15 +462,6 @@ struct ArticleListView: View {
                         Button { manageGroupTarget = .editGroup(folderName) } label: {
                             Label("Edit Group \"\(folderName)\"…", systemImage: "slider.horizontal.3")
                         }
-                    }
-                    Divider()
-                    Button {
-                        markAllScopedAsRead()
-                    } label: {
-                        Label("Mark All as Read", systemImage: "checkmark.circle")
-                    }
-                    Button { Task { await refresh() } } label: {
-                        Label("Refresh", systemImage: "arrow.clockwise")
                     }
                     if let activeFeed = activeSingleFeed {
                         Divider()
@@ -879,47 +877,6 @@ struct ArticleListView: View {
     }
 }
 
-#if os(iOS)
-@available(iOS 27.1, *)
-private struct AdaptiveHeatmapToolbarButton: View {
-    let checkedInToday: Bool
-    let todayCount: Int
-    let color: Color
-    let action: () -> Void
-
-    @Environment(\.toolbarVerticalEdge) private var toolbarVerticalEdge
-
-    var body: some View {
-        Button(action: action) {
-            if toolbarVerticalEdge != nil {
-                Label("Reading Check-In", systemImage: checkedInToday ? "checkmark.square.fill" : "square.grid.2x2")
-                    .labelStyle(.iconOnly)
-                    .foregroundStyle(checkedInToday ? color : .secondary)
-            } else {
-                HStack(spacing: 4) {
-                    Image(systemName: checkedInToday ? "checkmark.square.fill" : "square.grid.2x2")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(checkedInToday ? color : .secondary)
-                    if todayCount > 0 {
-                        Text("\(todayCount)")
-                            .font(.caption2.bold())
-                            .foregroundStyle(color)
-                    }
-                }
-                .padding(.horizontal, todayCount > 0 ? 7 : 4)
-                .padding(.vertical, 3)
-                .background(
-                    todayCount > 0 ? color.opacity(0.14) : Color.clear,
-                    in: Capsule()
-                )
-            }
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Reading Check-In Heatmap")
-    }
-}
-#endif
-
 /// Single concrete row wrapper so `LazyVStack` sees a constant views-per-element count.
 private struct ArticleStreamRow: View {
     let article: Article
@@ -1098,52 +1055,6 @@ private struct ContinueReadingBannerHost: View {
     }
 }
 
-private struct ReadingHeatmapToolbarButton: View {
-    let action: () -> Void
-
-    var body: some View {
-        let activity = ReadingActivityStore.shared.summary(weeks: 1)
-        let green = ReadingHeatmapPalette.vibrantGreen
-        #if os(iOS)
-        if #available(iOS 27.1, *) {
-            AdaptiveHeatmapToolbarButton(
-                checkedInToday: activity.checkedInToday,
-                todayCount: activity.todayCount,
-                color: green,
-                action: action
-            )
-        } else {
-            fallbackButton(activity: activity, green: green)
-        }
-        #else
-        fallbackButton(activity: activity, green: green)
-        #endif
-    }
-
-    private func fallbackButton(activity: ReadingHeatmapSummary, green: Color) -> some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                Image(systemName: activity.checkedInToday ? "checkmark.square.fill" : "square.grid.2x2")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(activity.checkedInToday ? green : .secondary)
-                if activity.todayCount > 0 {
-                    Text("\(activity.todayCount)")
-                        .font(.caption2.bold())
-                        .foregroundStyle(green)
-                }
-            }
-            .padding(.horizontal, activity.todayCount > 0 ? 7 : 4)
-            .padding(.vertical, 3)
-            .background(
-                activity.todayCount > 0 ? green.opacity(0.14) : Color.clear,
-                in: Capsule()
-            )
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Reading Check-In Heatmap")
-    }
-}
-
 private struct EmptyArticlesView: View {
     let searchIsEmpty: Bool
     let showEmptyStarterButton: Bool
@@ -1184,17 +1095,15 @@ private struct EmptyArticlesView: View {
                     Text("\(activeProfile.name) is Empty")
                 }
             } description: {
-                Text(activeProfile.isDefault
-                     ? "Load starter feeds—including tech blogs and foreign-language sites—to start reading with Chrome extensions."
-                     : "This profile has completely separate feeds and groups. Subscribe to feeds to start building it.")
+                Text("Follow a site to see its latest stories here.")
             } actions: {
                 VStack(spacing: ChromaSpacing.xs) {
-                    Button("Choose Preset Profile…", action: onChoosePreset)
-                        .buttonStyle(.borderedProminent)
                     Button("Subscribe to URL…", action: onShowAddFeed)
-                        .buttonStyle(.bordered)
-                    Button("Add Starter Feeds", action: onAddStarterFeeds)
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.borderedProminent)
+                    Menu("Explore Feeds") {
+                        Button("Choose Preset Profile…", action: onChoosePreset)
+                        Button("Add Starter Feeds", action: onAddStarterFeeds)
+                    }
                 }
             }
         } else if isFeedScope {

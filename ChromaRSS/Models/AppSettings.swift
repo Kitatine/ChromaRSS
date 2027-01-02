@@ -7,6 +7,10 @@ import ChromaRSSCore
 @Observable
 final class AppSettings {
     private enum Key {
+        static let showTranslation = "showTranslation"
+        static let showPlugins = "showPlugins"
+        static let showReadingActivity = "showReadingActivity"
+
         static let openInExtension = "defaultOpenInExtensionBrowser"
         static let autoGrant = "autoGrantExtensionPermissions"
         static let seededBundled = "hasSeededBundledExtension"
@@ -27,6 +31,15 @@ final class AppSettings {
         static let readingProgressRetention = "readingProgressRetentionSeconds"
     }
 
+    var showTranslation: Bool {
+        didSet { UserDefaults.standard.set(showTranslation, forKey: Key.showTranslation) }
+    }
+    var showPlugins: Bool {
+        didSet { UserDefaults.standard.set(showPlugins, forKey: Key.showPlugins) }
+    }
+    var showReadingActivity: Bool {
+        didSet { UserDefaults.standard.set(showReadingActivity, forKey: Key.showReadingActivity) }
+    }
     var defaultOpenInExtensionBrowser: Bool {
         didSet { UserDefaults.standard.set(defaultOpenInExtensionBrowser, forKey: Key.openInExtension) }
     }
@@ -104,6 +117,9 @@ final class AppSettings {
             Key.mcpBridgePort: 41937,
             Key.readingProgressRetention: ReadingProgressRetention.defaultRetention.rawValue
         ])
+        showTranslation = d.object(forKey: Key.showTranslation) as? Bool ?? true
+        showPlugins = d.object(forKey: Key.showPlugins) as? Bool ?? true
+        showReadingActivity = d.object(forKey: Key.showReadingActivity) as? Bool ?? true
         defaultOpenInExtensionBrowser = d.bool(forKey: Key.openInExtension)
         autoGrantExtensionPermissions = d.bool(forKey: Key.autoGrant)
         hasSeededBundledExtension = d.bool(forKey: Key.seededBundled)

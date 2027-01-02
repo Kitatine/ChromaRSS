@@ -1,0 +1,42 @@
+[
+  {
+    "source": "Anthropic Engineering Blog",
+    "feedURL": "https://raw.githubusercontent.com/Olshansk/rss-feeds/main/feeds/feed_anthropic_engineering.xml",
+    "url": "https://www.anthropic.com/engineering/building-effective-agents",
+    "title": "Building effective agents",
+    "translation": "如何构建高效的智能体",
+    "paragraphs": [
+      ["A workflow follows a path the developer has already mapped out. An agent chooses its next step as it learns more about the task.", "工作流沿着开发者预先设定的路径执行。智能体则会根据对任务的新认识，决定下一步怎么做。"],
+      ["Think of a support request. Routing a billing question to the right team involves a predictable set of steps.", "以客服请求为例。把账单问题转给合适的团队，通常有一套明确的步骤。"],
+      ["Investigating an unfamiliar bug is different. Each test result can change which tool the agent needs to use next.", "排查一个陌生的故障就不同了。每次测试的结果，都可能改变智能体下一步要用的工具。"],
+      ["Start with the smallest design you can measure. A single model call with the right context may already solve the problem.", "先从最简单、能衡量效果的设计入手。只要提供恰当的上下文，调用一次模型或许就能解决问题。"],
+      ["Before adding another step, check whether the gain in accuracy is worth the extra time and cost.", "每次增加步骤前，先看看准确率的提升是否值得付出额外的时间和成本。"]
+    ]
+  },
+  {
+    "source": "How They Make Money",
+    "feedURL": "https://www.appeconomyinsights.com/feed",
+    "url": "https://www.appeconomyinsights.com/p/spotify-the-wrapped-effect",
+    "title": "Spotify: The Wrapped Effect",
+    "translation": "Spotify 年度回顾带来的效应",
+    "paragraphs": [
+      ["At the end of 2025, Spotify had 751 million monthly listeners. Of those, 290 million paid for a subscription.", "截至 2025 年底，Spotify 的月活跃听众达到 7.51 亿，其中有 2.9 亿人付费订阅。"],
+      ["The final quarter alone brought in 38 million additional monthly users. The annual Wrapped campaign gave listeners a reason to share what they heard.", "仅在第四季度，月活跃用户就增加了 3,800 万。年度回顾活动让听众有了分享自己听歌记录的理由。"],
+      ["A larger audience can help Spotify in two ways. Some people subscribe, while others listen to ads on the free tier.", "听众增加，Spotify 可以从两方面获益。一些人会付费订阅，另一些人则在使用免费版时收听广告。"],
+      ["Those two revenue streams grew at different speeds. Subscription income was the stronger of the two.", "这两项收入的增长速度并不相同，订阅收入的增长更为强劲。"]
+    ]
+  },
+  {
+    "source": "Duolingo Blog",
+    "feedURL": "https://blog.duolingo.com/rss/",
+    "url": "https://blog.duolingo.com/por-vs-para/",
+    "title": "When to use “por” and “para” in Spanish",
+    "translation": "西班牙语里，什么时候用 por，什么时候用 para？",
+    "paragraphs": [
+      ["English speakers often translate both por and para as “for.” To choose between them, it helps to ask what the sentence is trying to explain.", "英语使用者常把 por 和 para 都译成 for。要分清两者，可以先想想这句话要说明什么。"],
+      ["Use por when describing a reason. In the phrase gracias por venir, the visit is the reason for saying thank you.", "说明原因时用 por。比如 gracias por venir（谢谢你来），对方的到来就是你道谢的原因。"],
+      ["Use para to point to a recipient. If a book is a gift for María, you can say este libro es para María.", "指出接收者时用 para。如果一本书是送给玛丽亚的礼物，你可以说 este libro es para María。"],
+      ["A destination or a deadline can also call for para. Looking for a purpose, a person or a target date is a useful first check.", "表示目的地或截止日期时也可以用 para。判断用法时，可以先找找句子里有没有目的、接收者或目标日期。"]
+    ]
+  }
+]

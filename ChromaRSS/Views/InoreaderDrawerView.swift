@@ -20,7 +20,10 @@ struct InoreaderDrawerView: View {
     @Environment(\.chromaAccent) private var accent
     @Environment(\.chromaSurfaceStyle) private var surfaceStyle
     @Environment(\.colorScheme) private var systemColorScheme
+    @Environment(\.guideShowsPlugins) private var guideShowsPlugins
+    @Environment(SidebarLesson.self) private var lesson: SidebarLesson?
     @Environment(ProfileManager.self) private var profileManager
+    @Environment(AppSettings.self) private var settings
     @Environment(ExtensionManager.self) private var manager
     @Environment(FeedSyncService.self) private var sync
 
@@ -117,6 +120,7 @@ struct InoreaderDrawerView: View {
 
         VStack(spacing: 0) {
             profileHeader
+                .disabled(lesson != nil)
             if isProfileDropdownOpen {
                 profileDropdownTray
                     .transition(.opacity.combined(with: .move(edge: .top)))
@@ -125,99 +129,30 @@ struct InoreaderDrawerView: View {
             Divider().opacity(isDark ? 0.35 : 0.65)
 
             ScrollView {
-                LazyVStack(spacing: 0) {
-                    ReadingHeatmapCompactCard {
-                        showReadingHeatmap = true
+                // Materialize all rows during the guided lesson so ScrollViewReader can scroll to any target.
+                if lesson != nil {
+                    VStack(spacing: 0) {
+                        drawerScrollContent(
+                            currentStats: currentStats,
+                            pinnedFeeds: pinnedFeeds,
+                            sortedFolders: sortedFolders,
+                            groups: groups,
+                            pinnedSet: pinnedSet
+                        )
                     }
-                    .padding(.horizontal, ChromaSpacing.m)
-                    .padding(.top, ChromaSpacing.xs)
-                    .padding(.bottom, 4)
-
-                    smartStreamsSection(stats: currentStats)
-
-                    Divider()
-                        .opacity(isDark ? 0.35 : 0.65)
-                        .padding(.vertical, 6)
-
-                    feedsSectionHeader
-
-                    if isEditingFeeds && sortedFolders.count > 1 {
-                        HStack(spacing: 6) {
-                            Image(systemName: "arrow.up.arrow.down")
-                                .font(.caption2.bold())
-                                .foregroundStyle(accent.color)
-                            Text("Drag groups or tap arrows to reorder")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                        }
-                        .padding(.horizontal, ChromaSpacing.m)
-                        .padding(.bottom, 6)
+                    .padding(.bottom, ChromaSpacing.l)
+                } else {
+                    LazyVStack(spacing: 0) {
+                        drawerScrollContent(
+                            currentStats: currentStats,
+                            pinnedFeeds: pinnedFeeds,
+                            sortedFolders: sortedFolders,
+                            groups: groups,
+                            pinnedSet: pinnedSet
+                        )
                     }
-
-                    if !pinnedFeeds.isEmpty {
-                        pinnedSection(pinnedFeeds: pinnedFeeds, unreadByFeedURL: currentStats.unreadByFeedURL)
-                    }
-
-                    if feeds.isEmpty {
-                        Button {
-                            showAddFeed = true
-                        } label: {
-                            HStack(spacing: ChromaSpacing.s) {
-                                Image(systemName: "plus.circle.fill")
-                                    .foregroundStyle(accent.color)
-                                Text("Subscribe to a Feed…")
-                                    .font(.subheadline.weight(.medium))
-                                Spacer()
-                            }
-                            .padding(.horizontal, ChromaSpacing.m)
-                            .padding(.vertical, ChromaSpacing.s)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    } else {
-                        ForEach(Array(sortedFolders.enumerated()), id: \.element) { folderIndex, folder in
-                            let folderFeeds = (groups[folder] ?? []).sorted { lhs, rhs in
-                                let lhsPinned = pinnedSet.contains(lhs.feedURL)
-                                let rhsPinned = pinnedSet.contains(rhs.feedURL)
-                                if lhsPinned != rhsPinned { return lhsPinned }
-                                return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
-                            }
-                            folderAccordion(
-                                folder: folder,
-                                folderIndex: folderIndex,
-                                totalFolders: sortedFolders.count,
-                                allFolders: sortedFolders,
-                                folderFeeds: folderFeeds,
-                                unreadByFeedURL: currentStats.unreadByFeedURL,
-                                pinnedSet: pinnedSet
-                            )
-                        }
-                    }
-
-                    Divider()
-                        .opacity(isDark ? 0.35 : 0.65)
-                        .padding(.vertical, 6)
-
-                    drawerUtilityRow(
-                        title: "Chrome Plugins",
-                        systemImage: "puzzlepiece.extension",
-                        badgeCount: manager.enabledRecords.count,
-                        badgeAccent: ChromaPalette.emerald
-                    ) {
-                        closeAndRun { onSelectTab("plugins") }
-                    }
-
-                    drawerUtilityRow(
-                        title: "Settings",
-                        systemImage: "gearshape",
-                        badgeCount: 0,
-                        badgeAccent: accent.color
-                    ) {
-                        closeAndRun { onSelectTab("settings") }
-                    }
+                    .padding(.bottom, ChromaSpacing.l)
                 }
-                .padding(.bottom, ChromaSpacing.l)
             }
         }
         .background { drawerBackground }
@@ -271,6 +206,10 @@ struct InoreaderDrawerView: View {
         .onAppear {
             guard !hasAppliedLaunchArgs else { return }
             hasAppliedLaunchArgs = true
+            if lesson != nil {
+                collapsedFolders = Set(sortedFolders)
+                return
+            }
             if let collapsed = AppSettings.launchValue("--sim-collapse-folder") {
                 collapsedFolders.insert(collapsed)
             }
@@ -301,8 +240,12 @@ struct InoreaderDrawerView: View {
                 isEditingFeeds = true
             }
         }
+        .onChange(of: lesson?.step) { _, next in
+            if next == .pin { expandedActionFeedURL = lesson?.target?.url }
+        }
         .onChange(of: expandedActionFeedURL) { _, newValue in
             gestureGate?.hasExpandedActions = (newValue != nil)
+            lesson?.revealActions(newValue != nil)
         }
         .task(id: "\(profileID)|\(feeds.count)|\(sync.isRefreshing)") {
             refreshDrawerStats()
@@ -313,9 +256,115 @@ struct InoreaderDrawerView: View {
         }
     }
 
+    @ViewBuilder
+    private func drawerScrollContent(
+        currentStats: DrawerArticleStats,
+        pinnedFeeds: [Feed],
+        sortedFolders: [String],
+        groups: [String: [Feed]],
+        pinnedSet: Set<String>
+    ) -> some View {
+        if settings.showReadingActivity {
+            ReadingHeatmapCompactCard {
+                showReadingHeatmap = true
+            }
+            .disabled(lesson != nil)
+            .padding(.horizontal, ChromaSpacing.m)
+            .padding(.top, ChromaSpacing.xs)
+            .padding(.bottom, 4)
+        }
+
+        smartStreamsSection(stats: currentStats)
+
+        Divider()
+            .opacity(isDark ? 0.35 : 0.65)
+            .padding(.vertical, 6)
+
+        feedsSectionHeader
+            .disabled(lesson != nil)
+
+        if isEditingFeeds && sortedFolders.count > 1 {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.up.arrow.down")
+                    .font(.caption2.bold())
+                    .foregroundStyle(accent.color)
+                Text("Drag groups or tap arrows to reorder")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+            }
+            .padding(.horizontal, ChromaSpacing.m)
+            .padding(.bottom, 6)
+        }
+
+        if !pinnedFeeds.isEmpty {
+            pinnedSection(pinnedFeeds: pinnedFeeds, unreadByFeedURL: currentStats.unreadByFeedURL)
+        }
+
+        if feeds.isEmpty {
+            Button {
+                showAddFeed = true
+            } label: {
+                HStack(spacing: ChromaSpacing.s) {
+                    Image(systemName: "plus.circle.fill")
+                        .foregroundStyle(accent.color)
+                    Text("Subscribe to a Feed…")
+                        .font(.subheadline.weight(.medium))
+                    Spacer()
+                }
+                .padding(.horizontal, ChromaSpacing.m)
+                .padding(.vertical, ChromaSpacing.s)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        } else {
+            ForEach(Array(sortedFolders.enumerated()), id: \.element) { folderIndex, folder in
+                let folderFeeds = (groups[folder] ?? []).sorted { lhs, rhs in
+                    let lhsPinned = pinnedSet.contains(lhs.feedURL)
+                    let rhsPinned = pinnedSet.contains(rhs.feedURL)
+                    if lhsPinned != rhsPinned { return lhsPinned }
+                    return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+                }
+                folderAccordion(
+                    folder: folder,
+                    folderIndex: folderIndex,
+                    totalFolders: sortedFolders.count,
+                    allFolders: sortedFolders,
+                    folderFeeds: folderFeeds,
+                    unreadByFeedURL: currentStats.unreadByFeedURL,
+                    pinnedSet: pinnedSet
+                )
+            }
+        }
+
+        Divider()
+            .opacity(isDark ? 0.35 : 0.65)
+            .padding(.vertical, 6)
+
+        if guideShowsPlugins ?? settings.showPlugins {
+            drawerUtilityRow(
+                title: "Chrome Plugins",
+                systemImage: "puzzlepiece.extension",
+                badgeCount: manager.enabledRecords.count,
+                badgeAccent: ChromaPalette.emerald
+            ) {
+                closeAndRun { onSelectTab("plugins") }
+            }
+        }
+
+        drawerUtilityRow(
+            title: "Settings",
+            systemImage: "gearshape",
+            badgeCount: 0,
+            badgeAccent: accent.color
+        ) {
+            closeAndRun { onSelectTab("settings") }
+        }
+    }
+
     private var drawerBackground: some View {
         Rectangle()
-            .fill(surfaceStyle == .solid ? drawerFill : drawerFill.opacity(isDark ? 0.96 : 0.94))
+            .fill(lesson != nil || surfaceStyle == .solid ? drawerFill : drawerFill.opacity(isDark ? 0.96 : 0.94))
             .ignoresSafeArea()
             .shadow(color: Color.black.opacity(isDark ? 0.45 : 0.16), radius: 22, x: 6, y: 0)
     }
@@ -471,6 +520,8 @@ struct InoreaderDrawerView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(lesson != nil && (item != .saved || lesson?.step != .find))
+        .sidebarTarget(.find, active: item == .saved && lesson?.step == .find)
     }
 
     private func drawerUtilityRow(
@@ -505,6 +556,7 @@ struct InoreaderDrawerView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(lesson != nil)
     }
 
     private var feedsSectionHeader: some View {
@@ -610,6 +662,7 @@ struct InoreaderDrawerView: View {
                         withAnimation(.snappy(duration: 0.22)) {
                             if isCollapsed {
                                 collapsedFolders.remove(folder)
+                                if lesson?.step == .expand { lesson?.step = .swipe }
                             } else {
                                 collapsedFolders.insert(folder)
                             }
@@ -623,6 +676,8 @@ struct InoreaderDrawerView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(isCollapsed ? "Expand \(folder)" : "Collapse \(folder)")
+                    .disabled(lesson != nil && (lesson?.step != .expand || folder != lesson?.target?.folder))
+                    .sidebarTarget(.expand, active: lesson?.step == .expand && folder == lesson?.target?.folder)
 
                     Button {
                         selectAndClose(.folder(folder))
@@ -644,6 +699,7 @@ struct InoreaderDrawerView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .disabled(lesson != nil)
 
                     if isEditingFeeds {
                         if totalFolders > 1 {
@@ -718,43 +774,7 @@ struct InoreaderDrawerView: View {
                 }
             )
             .contextMenu {
-                if folderIndex > 0 {
-                    Button {
-                        withAnimation(.snappy(duration: 0.22)) {
-                            profileManager.moveFolder(folder, offset: -1, within: allFolders)
-                        }
-                    } label: {
-                        Label("Move Group Up", systemImage: "arrow.up")
-                    }
-                }
-                if folderIndex < totalFolders - 1 {
-                    Button {
-                        withAnimation(.snappy(duration: 0.22)) {
-                            profileManager.moveFolder(folder, offset: 1, within: allFolders)
-                        }
-                    } label: {
-                        Label("Move Group Down", systemImage: "arrow.down")
-                    }
-                }
-                if totalFolders > 1 {
-                    Divider()
-                }
-                Button {
-                    markFolderAsRead(folder, feeds: folderFeeds)
-                } label: {
-                    Label("Mark Group as Read", systemImage: "checkmark.circle")
-                }
-                Divider()
-                Button {
-                    manageGroupTarget = .editGroup(folder)
-                } label: {
-                    Label("Edit Group Feeds…", systemImage: "slider.horizontal.3")
-                }
-                Button {
-                    manageGroupTarget = .createNew
-                } label: {
-                    Label("New Group…", systemImage: "folder.badge.plus")
-                }
+                if lesson == nil { folderContextMenu(folder, folderIndex, totalFolders, allFolders, folderFeeds) }
             }
 
             if !isCollapsed {
@@ -770,6 +790,48 @@ struct InoreaderDrawerView: View {
 
             Divider()
                 .opacity(isDark ? 0.28 : 0.45)
+    }
+
+    @ViewBuilder
+    private func folderContextMenu(_ folder: String, _ folderIndex: Int, _ totalFolders: Int,
+                                   _ allFolders: [String], _ folderFeeds: [Feed]) -> some View {
+        if folderIndex > 0 {
+            Button {
+                withAnimation(.snappy(duration: 0.22)) {
+                    profileManager.moveFolder(folder, offset: -1, within: allFolders)
+                }
+            } label: {
+                Label("Move Group Up", systemImage: "arrow.up")
+            }
+        }
+        if folderIndex < totalFolders - 1 {
+            Button {
+                withAnimation(.snappy(duration: 0.22)) {
+                    profileManager.moveFolder(folder, offset: 1, within: allFolders)
+                }
+            } label: {
+                Label("Move Group Down", systemImage: "arrow.down")
+            }
+        }
+        if totalFolders > 1 {
+            Divider()
+        }
+        Button {
+            markFolderAsRead(folder, feeds: folderFeeds)
+        } label: {
+            Label("Mark Group as Read", systemImage: "checkmark.circle")
+        }
+        Divider()
+        Button {
+            manageGroupTarget = .editGroup(folder)
+        } label: {
+            Label("Edit Group Feeds…", systemImage: "slider.horizontal.3")
+        }
+        Button {
+            manageGroupTarget = .createNew
+        } label: {
+            Label("New Group…", systemImage: "folder.badge.plus")
+        }
     }
 
     private func feedRow(
@@ -793,9 +855,14 @@ struct InoreaderDrawerView: View {
             accentColor: accent.color,
             gestureGate: gestureGate,
             onSelect: {
-                selectAndClose(.feed(feed.feedURL))
+                if let lesson {
+                    lesson.revealActions(true)
+                } else {
+                    selectAndClose(.feed(feed.feedURL))
+                }
             },
             onToggleActions: {
+                if let lesson, rowKey != lesson.target?.url || lesson.step == .find { return }
                 withAnimation(.snappy(duration: 0.22)) {
                     expandedActionFeedURL = isActionsOpen ? nil : rowKey
                 }
@@ -809,12 +876,14 @@ struct InoreaderDrawerView: View {
                 pendingUnfollowFeed = feed
             },
             contextMenu: {
-                feedContextMenu(feed)
+                if lesson == nil { feedContextMenu(feed) }
             },
             actionTray: {
                 feedActionTray(for: feed)
             }
         )
+        .disabled(lesson != nil && (rowKey != lesson?.target?.url || lesson?.step == .find))
+        .sidebarTarget(.swipe, active: lesson?.step == .swipe && rowKey == lesson?.target?.url)
     }
 
     private func feedActionTray(for feed: Feed) -> some View {
@@ -832,7 +901,9 @@ struct InoreaderDrawerView: View {
                         expandedActionFeedURL = nil
                     }
                     showToast(isPinned ? "Unpinned \(feed.title)" : "Pinned to top")
+                    lesson?.step = .find
                 }
+                .sidebarTarget(.pin, active: lesson?.step == .pin)
 
                 trayActionButton(
                     title: "Folders",
@@ -842,6 +913,7 @@ struct InoreaderDrawerView: View {
                     expandedActionFeedURL = nil
                     chooseFolderFeed = feed
                 }
+                .disabled(lesson != nil)
 
                 trayActionButton(
                     title: "Properties",
@@ -851,6 +923,7 @@ struct InoreaderDrawerView: View {
                     expandedActionFeedURL = nil
                     propertiesFeed = feed
                 }
+                .disabled(lesson != nil)
             }
 
             HStack(spacing: 8) {
@@ -864,12 +937,14 @@ struct InoreaderDrawerView: View {
                     }
                     markFeedAsRead(feed)
                 }
+                .disabled(lesson != nil)
 
                 if let shareURL = URL(string: feed.feedURL) {
                     ShareLink(item: shareURL, subject: Text(feed.title)) {
                         trayActionLabel(title: "Share", systemImage: "square.and.arrow.up", tint: ChromaPalette.emerald)
                     }
                     .buttonStyle(.plain)
+                    .disabled(lesson != nil)
                 } else {
                     trayActionButton(title: "Share", systemImage: "square.and.arrow.up", tint: .secondary) {}
                         .disabled(true)
@@ -883,6 +958,7 @@ struct InoreaderDrawerView: View {
                     expandedActionFeedURL = nil
                     pendingUnfollowFeed = feed
                 }
+                .disabled(lesson != nil)
             }
         }
         .padding(.horizontal, ChromaSpacing.m)
@@ -999,6 +1075,13 @@ struct InoreaderDrawerView: View {
     }
 
     private func selectAndClose(_ item: WorkspaceSidebarItem) {
+        if let lesson {
+            guard item == .saved else { return }
+            selection = .saved
+            isPresented = false
+            lesson.step = .filter
+            return
+        }
         expandedActionFeedURL = nil
         let shouldSwitch = (selection != item)
         withAnimation(.snappy(duration: 0.22)) {

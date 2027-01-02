@@ -36,7 +36,6 @@ struct AppearanceMenuButton: View {
             }
         } label: {
             Label("Appearance", systemImage: "sparkles")
-                .labelStyle(.iconOnly)
         }
     }
 }

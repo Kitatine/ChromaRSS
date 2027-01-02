@@ -7,7 +7,6 @@ struct SettingsView: View {
     var embedsNavigationStack: Bool = true
 
     @Environment(AppSettings.self) private var settings
-    @Environment(ExtensionManager.self) private var manager
     @Environment(FeedSyncService.self) private var sync
     @Environment(ProfileManager.self) private var profileManager
     @Environment(\.chromaTheme) private var theme
@@ -45,6 +44,10 @@ struct SettingsView: View {
         @Bindable var settings = settings
         return ScrollViewReader { proxy in
                 Form {
+                Section {
+                    ReplayReadingGuideButton()
+                    ExploreToolsButton()
+                }
                 Section {
                     HStack(spacing: ChromaSpacing.s) {
                         ProfileAvatarView(profile: profileManager.activeProfile, size: 36)
@@ -85,11 +88,11 @@ struct SettingsView: View {
                     Text("Each profile has its own separate feeds and folders. Chrome extensions stay shared across all profiles.")
                 }
 
-                Section("Surface Material & Accent") {
-                    surfaceStyleStudio(settings: settings)
-                    accentColorStudio(settings: settings)
-                }
                 Section("Appearance & Layout") {
+                    DisclosureGroup("Surface Material & Accent") {
+                        surfaceStyleStudio(settings: settings)
+                        accentColorStudio(settings: settings)
+                    }
                     Picker("Stream Layout", selection: $settings.streamLayout) {
                         ForEach(StreamLayoutMode.allCases) { mode in
                             Label(mode.title, systemImage: mode.systemImage).tag(mode)
@@ -107,7 +110,6 @@ struct SettingsView: View {
                     }
                 }
                 Section {
-                    Toggle("Auto-translate articles in Native Reader", isOn: $settings.autoTranslateInReader)
                     Stepper(value: $settings.readerFontScale, in: 0.8...1.5, step: 0.1) {
                         HStack {
                             Text("Reader Text Size")
@@ -135,19 +137,10 @@ struct SettingsView: View {
                             }
                         }
                     }
-                    Toggle("Open articles in extension browser (fallback)", isOn: $settings.defaultOpenInExtensionBrowser)
                 } header: {
                     Text("Reading")
                 } footer: {
                     Text("Articles open in the Native Immersive Reader with Chrome extensions active inline. Scroll positions and feed resume cards stay lightweight in metadata only and auto-expire after \(settings.readingProgressRetention.title.lowercased()).")
-                }
-                Section {
-                    Toggle("Auto-grant extension permissions", isOn: $settings.autoGrantExtensionPermissions)
-                    Button("Restore Built-in Helper Extension") { Task { await manager.restoreBundledExtension() } }
-                } header: {
-                    Text("Chrome Extensions")
-                } footer: {
-                    Text("Granting access to all websites lets translation extensions activate automatically without prompts.")
                 }
                 Section("Subscriptions") {
                     Button("Import OPML…") { importing = true }
@@ -777,4 +770,72 @@ struct SettingsView: View {
 #Preview {
     SettingsView()
         .chromaPreviewEnvironment()
+}
+
+private struct ExploreToolsButton: View {
+    @State private var showing = false
+    @State private var activity = false
+    @Environment(AppSettings.self) private var settings
+    @Environment(ExtensionManager.self) private var manager
+
+    var body: some View {
+        Button { showing = true } label: {
+            Label("Explore", systemImage: "sparkles")
+        }
+        .sheet(isPresented: $showing) {
+            NavigationStack {
+                tools
+                    .navigationTitle("Explore")
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { showing = false }
+                        }
+                    }
+            }
+            #if os(macOS)
+            .frame(minWidth: 540, minHeight: 540)
+            #endif
+        }
+    }
+
+    private var tools: some View {
+        @Bindable var settings = settings
+        return Form {
+            Section {
+                ReplayReadingGuideButton()
+                Toggle("Show Translate in Reader", isOn: $settings.showTranslation)
+                if settings.showTranslation {
+                    NavigationLink("Manage Translation Extensions") { ExtensionManagerView(embedsNavigationStack: false) }
+                    Toggle("Auto-translate in Native Reader", isOn: $settings.autoTranslateInReader)
+                }
+            } header: {
+                Text("Read across languages")
+            } footer: {
+                Text("Choose Translate in an article. The built-in helper sends text to Google Translate or MyMemory for English–Chinese translation. Web opens the original site in the app.")
+            }
+
+            Section {
+                Toggle("Show Reading Heatmap", isOn: $settings.showReadingActivity)
+                if settings.showReadingActivity {
+                    Button("View Reading Activity") { activity = true }
+                        .sheet(isPresented: $activity) { ReadingHeatmapSheet() }
+                }
+            } footer: {
+                Text("Open the heatmap from the sidebar and select a day to review your reading.")
+            }
+
+            Section {
+                Toggle("Show Plugin Controls", isOn: $settings.showPlugins)
+                if settings.showPlugins {
+                    NavigationLink("Manage Chrome Plugins") { ExtensionManagerView(embedsNavigationStack: false) }
+                    Toggle("Open articles in extension browser (fallback)", isOn: $settings.defaultOpenInExtensionBrowser)
+                    Toggle("Auto-grant extension permissions", isOn: $settings.autoGrantExtensionPermissions)
+                    Button("Restore Built-in Helper Extension") { Task { await manager.restoreBundledExtension() } }
+                }
+            } footer: {
+                Text("Install a Chrome extension from Plugins in the sidebar. Hiding controls keeps installed plugins running. Auto-grant allows access to all websites.")
+            }
+        }
+        .formStyle(.grouped)
+    }
 }

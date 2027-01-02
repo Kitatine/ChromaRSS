@@ -57,9 +57,9 @@ Desktop Chrome extensions don't run on iOS, and most modern readers lock you int
 
 - **Real Chrome Extensions on iOS & macOS (`WKWebExtensionController`)** — One-tap install **Immersive Translate** (with GitHub Releases fallback), or load any Chrome Web Store URL, `.crx`, or `.zip` (pure-Swift CRX2/CRX3 + ZIP extractor with Zip-Slip protection). Ships with a built-in **`bilingual-helper` v2.0** extension for instant ZH ⇄ EN inline translation.
 - **Immersive Reader & Authenticated Full Text** — Bundled **Defuddle** high-fidelity extractor, sign-in-once persistent `WKWebsiteDataStore` sessions for member/paywalled sites, 12-hour scroll & feed resume (`~86 KB` worst-case RAM), and native `Save Snippet` in the selection edit menu.
-- **High-Signal Stream & Fast Triage** — Strips tracking params (`utm_*`, `ref`, etc.), folds cross-source duplicates while preserving source provenance and `commentsURL` discussion badges, auto-converts proxy URLs to official native RSS/Atom, supports `rsshub://` with public mirror failover, and offers **one-tap `Read All` with 4s Undo** across stream, drawer tray, and context menus.
+- **High-Signal Stream & Fast Triage** — Strips tracking params (`utm_*`, `ref`, etc.), folds cross-source duplicates while preserving source provenance and `commentsURL` discussion badges, auto-converts proxy URLs to official native RSS/Atom, supports `rsshub://` with public mirror failover, and offers **one-tap `Read All`** with a 4-second undo window in Stream.
 - **AI-Ready Local MCP + OpenAPI 3.1 Bridge** — Exposes 8 tools (`list_profiles`, `list_feeds`, `get_articles`, `get_article_content`, `list_bookmarks`, `save_bookmark`, `subscribe_feed`, `mark_articles_read`) over `127.0.0.1:41937` with Bearer auth, plus a zero-dependency Python `stdio` server and cross-platform Agent Skill.
-- **Bookmarks, Selection Snippets & Reading Heatmap** — Dedicated Bookmarks tab with multi-select `#tag` filtering, full-length quote capture (20,000 chars), and a GitHub-style daily check-in contribution graph tracking active and longest streaks (unaffected by bulk `Mark All Read`).
+- **Bookmarks, Selection Snippets & Reading Heatmap** — Bookmark a page or select up to 20,000 characters and choose **Save Snippet** to keep just the selection. Add tags and a note, then open **Bookmarks** in the sidebar to filter pages and snippets by one or more tags. The reading heatmap tracks current and longest streaks by default. Bulk **Mark All Read** leaves it unchanged.
 - **Multi-Profile Workspaces & Bounded Storage Hygiene** — Isolated profiles (with **Editor's Pick** onboarding, custom avatars, drag-to-reorder groups, and shared extensions), adaptive **iPhone Duo** layout, rolling **≤ 5 snapshots / ≤ 5 MB** local & optional iCloud Drive auto-backups, and automatic cache/HTML retention caps so app storage never balloons.
 
 ---
@@ -99,6 +99,12 @@ open ChromaRSS.xcodeproj
    ```
 2. Select the **ChromaRSS** target, pick your iPhone/iPad (iOS 18.4+) or Mac, and press **Run (`Cmd+R`)**.
 
+On iPhone, swipe right from the left edge of **Stream** to open the sidebar. Expand a group and swipe either way on a feed to reveal its actions.
+
+Try the first-run guide or open **Settings → Replay Quick Guide** to practice reading, translating, saving selections, and using the sidebar. Practice bookmarks and tags disappear when you exit. You can also open the [iPhone 15 interactive preview](docs/iphone15.html) locally in a browser. It includes sample translations and mobile page previews.
+
+See the [onboarding design principles](docs/design-principles.md) for the interaction decisions behind the guide.
+
 <details>
 <summary><b>Architecture & Tests</b></summary>
 
@@ -123,6 +129,12 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test --package-pa
 
 # Run Python MCP server tests
 python3 -m unittest mcp/test_chromarss_mcp.py -v
+
+# Verify the embedded presets, stories, and bilingual helper against the app
+python3 scripts/sync_iphone_preview.py --check
+
+# Exercise the interactive preview with Node 22, playwright-core, and Chrome
+node --test scripts/test_reading_guide.cjs
 
 # Regenerate ChromaRSS.xcodeproj after adding/removing Swift files
 python3 scripts/generate_xcodeproj.py

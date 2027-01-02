@@ -7,6 +7,7 @@ struct QuickBookmarkTagBar: View {
     let headline: String
     let suggestedTags: [String]
     var showRemoveButton: Bool = false
+    var highlightSuggestedTag: Bool = false
     let onToggleTag: (String) -> Void
     let onEditMore: () -> Void
     var onRemove: (() -> Void)? = nil
@@ -78,7 +79,7 @@ struct QuickBookmarkTagBar: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    ForEach(displayedTags, id: \.self) { tag in
+                    ForEach(Array(displayedTags.enumerated()), id: \.element) { index, tag in
                         let isSelected = activeTagLowers.contains(tag.lowercased())
                         Button {
                             onToggleTag(tag)
@@ -106,8 +107,11 @@ struct QuickBookmarkTagBar: View {
                             )
                         }
                         .buttonStyle(.plain)
+                        .guideFocus(highlightSuggestedTag && index == 0)
                     }
                 }
+                .padding(.vertical, highlightSuggestedTag ? 4 : 0)
+                .padding(.horizontal, highlightSuggestedTag ? 2 : 0)
             }
         }
         .padding(.horizontal, ChromaSpacing.s)

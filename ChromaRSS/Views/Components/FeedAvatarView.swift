@@ -7,9 +7,11 @@ struct FeedAvatarView: View {
     var iconURL: String?
     var size: CGFloat = 24
 
+    @Environment(\.isGuidePractice) private var practicing
+
     var body: some View {
         Group {
-            if let url = resolvedIconURL {
+            if !practicing, let url = resolvedIconURL {
                 CachedAsyncImage(url: url, maxPixelSize: Int(max(48, size * 3))) {
                     monogram
                 }
