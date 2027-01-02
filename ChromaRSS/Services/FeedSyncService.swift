@@ -438,7 +438,7 @@ final class FeedSyncService {
 
     @discardableResult
     private func apply(_ parsed: ParsedFeed, to feed: Feed, in context: ModelContext) -> Int {
-        if feed.title.isEmpty || feed.lastUpdated == nil { feed.title = parsed.title.isEmpty ? feed.title : parsed.title }
+        if feed.title.isEmpty || feed.title == feed.feedURL { feed.title = parsed.title.isEmpty ? feed.title : parsed.title }
         if let incomingSite = parsed.siteURL, incomingSite != feed.siteURL { feed.siteURL = incomingSite }
         if let incomingDesc = parsed.description, incomingDesc != feed.feedDescription { feed.feedDescription = incomingDesc }
         if let incomingIcon = parsed.iconURL, incomingIcon != feed.iconURL { feed.iconURL = incomingIcon }
