@@ -801,6 +801,14 @@ enum NativeReaderHTMLBuilder {
     }
 }
 
+struct ArticleFetchOutcome: Sendable {
+    let article: ExtractedWebArticle?
+    let accessNotice: ArticleAccessNotice?
+    let shouldUseExtractedContent: Bool
+    let httpStatusCode: Int?
+    let usedAuthenticatedSession: Bool
+}
+
 /// Lightweight readability extractor that pulls clean article markup from the original webpage
 /// when an RSS feed only ships a short excerpt.
 enum ArticleContentFetcher {
@@ -820,15 +828,56 @@ enum ArticleContentFetcher {
         forceWebSession: Bool = false,
         allowRenderedFallback: Bool = false
     ) async -> ExtractedWebArticle? {
+        await fetchExtractedArticleOutcome(
+            from: url,
+            forceWebSession: forceWebSession,
+            allowRenderedFallback: allowRenderedFallback
+        ).article
+    }
+
+    static func fetchExtractedArticleOutcome(
+        from url: URL,
+        existingPlainText: String = "",
+        forceWebSession: Bool = false,
+        allowRenderedFallback: Bool = false
+    ) async -> ArticleFetchOutcome {
         let domainUsesSession = await SiteAuthSessionManager.shared.usesWebSession(for: url)
+        let cookieHeader = await SiteAuthSessionManager.shared.cookieHeader(for: url)
+        let hasStoredSession = domainUsesSession || cookieHeader != nil
         let preferWebSession = forceWebSession || domainUsesSession
+
+        var selectedArticle: ExtractedWebArticle?
+        var inspectedHTML: String?
+        var finalURL: URL? = url
+        var directHTTPStatus: Int?
+        var usedAuthenticatedSession = false
+
         if preferWebSession,
-           let rendered = await SiteAuthSessionManager.shared.fetchRenderedHTMLWithWebSession(from: url),
-           let extracted = await extractFromHTML(rendered.html, finalURL: rendered.finalURL, engineSuffix: "-auth") {
-            return extracted
+           let rendered = await SiteAuthSessionManager.shared.fetchRenderedHTMLWithWebSession(from: url) {
+            inspectedHTML = rendered.html
+            finalURL = rendered.finalURL
+            usedAuthenticatedSession = true
+            if let extracted = await extractFromHTML(rendered.html, finalURL: rendered.finalURL, engineSuffix: "-auth") {
+                let extractedPlain = HTMLTextExtractor.plainText(from: extracted.contentHTML, maxLength: 0)
+                let evaluation = ArticleAccessPolicy.evaluate(
+                    originalURL: url,
+                    finalURL: finalURL,
+                    httpStatusCode: nil,
+                    rawHTML: inspectedHTML,
+                    existingPlainText: existingPlainText,
+                    extractedPlainText: extractedPlain,
+                    hasStoredSession: hasStoredSession
+                )
+                return ArticleFetchOutcome(
+                    article: extracted,
+                    accessNotice: evaluation.notice,
+                    shouldUseExtractedContent: evaluation.shouldUseExtractedContent,
+                    httpStatusCode: nil,
+                    usedAuthenticatedSession: true
+                )
+            }
         }
 
-        let cookieHeader = await SiteAuthSessionManager.shared.cookieHeader(for: url)
         var req = URLRequest(url: url)
         req.timeoutInterval = 12
         req.assumesHTTP3Capable = false
@@ -840,42 +889,67 @@ enum ArticleContentFetcher {
             req.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
         }
 
-        var urlSessionExtracted: ExtractedWebArticle?
-        var directHTTPStatus: Int?
         if let (data, resp) = try? await URLSession.shared.data(for: req) {
             let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? 200
             directHTTPStatus = statusCode
+            finalURL = resp.url ?? url
             if (200..<300).contains(statusCode) {
                 let html = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? String(decoding: data, as: UTF8.self)
                 if !html.isEmpty {
-                    urlSessionExtracted = await extractFromHTML(html, finalURL: resp.url ?? url, engineSuffix: "")
+                    inspectedHTML = html
+                    selectedArticle = await extractFromHTML(html, finalURL: finalURL ?? url, engineSuffix: "")
+                }
+            } else if statusCode == 401 || statusCode == 402 || statusCode == 403 {
+                let html = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? String(decoding: data, as: UTF8.self)
+                if !html.isEmpty {
+                    inspectedHTML = html
                 }
             }
         }
 
         let isPermanentNotFound = directHTTPStatus == 404 || directHTTPStatus == 410
-        let plainLength = urlSessionExtracted.map {
+        let plainLength = selectedArticle.map {
             HTMLTextExtractor.plainText(from: $0.contentHTML, maxLength: 0).count
         } ?? 0
 
         let shouldUseWebFallback: Bool
         if !preferWebSession && !isPermanentNotFound && plainLength < 260 {
-            if allowRenderedFallback {
-                shouldUseWebFallback = true
-            } else {
-                shouldUseWebFallback = await SiteAuthSessionManager.shared.hasStoredCookies(for: url)
-            }
+            shouldUseWebFallback = allowRenderedFallback || cookieHeader != nil
         } else {
             shouldUseWebFallback = false
         }
 
         if shouldUseWebFallback,
-           let rendered = await SiteAuthSessionManager.shared.fetchRenderedHTMLWithWebSession(from: url),
-           let webSessionExtracted = await extractFromHTML(rendered.html, finalURL: rendered.finalURL, engineSuffix: "-auth") {
-            return webSessionExtracted
+           let rendered = await SiteAuthSessionManager.shared.fetchRenderedHTMLWithWebSession(from: url) {
+            inspectedHTML = rendered.html
+            finalURL = rendered.finalURL
+            usedAuthenticatedSession = cookieHeader != nil || domainUsesSession
+            if let webSessionExtracted = await extractFromHTML(rendered.html, finalURL: rendered.finalURL, engineSuffix: "-auth") {
+                selectedArticle = webSessionExtracted
+                // A rendered WKWebView DOM supersedes a blocked HTTP response code.
+                directHTTPStatus = 200
+            }
         }
 
-        return urlSessionExtracted
+        let extractedPlain = selectedArticle.map {
+            HTMLTextExtractor.plainText(from: $0.contentHTML, maxLength: 0)
+        }
+        let evaluation = ArticleAccessPolicy.evaluate(
+            originalURL: url,
+            finalURL: finalURL,
+            httpStatusCode: directHTTPStatus,
+            rawHTML: inspectedHTML,
+            existingPlainText: existingPlainText,
+            extractedPlainText: extractedPlain,
+            hasStoredSession: hasStoredSession
+        )
+        return ArticleFetchOutcome(
+            article: selectedArticle,
+            accessNotice: evaluation.notice,
+            shouldUseExtractedContent: evaluation.shouldUseExtractedContent,
+            httpStatusCode: directHTTPStatus,
+            usedAuthenticatedSession: usedAuthenticatedSession
+        )
     }
 
     private static func extractFromHTML(_ html: String, finalURL: URL, engineSuffix: String) async -> ExtractedWebArticle? {

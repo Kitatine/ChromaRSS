@@ -57,6 +57,8 @@ struct NativeArticleReaderView: View {
     @State private var isTranslationActive = false
     @State private var statusBanner: String?
     @State private var showSiteLogin = false
+    @State private var accessNotice: ArticleAccessNotice? = nil
+    @State private var dismissedAccessNotice = false
     @State private var bookmarkDraft: BookmarkDraft?
     @State private var editingBookmark: BookmarkItem?
     @State private var quickBookmarkedItem: BookmarkItem?
@@ -396,6 +398,11 @@ struct NativeArticleReaderView: View {
                     }
                 } else if isViewingLinkedPage {
                     linkedPageNavigationBar(tab: activeTab)
+                } else if mode == .nativeReader,
+                          activeTab?.isExtensionPage != true,
+                          !dismissedAccessNotice,
+                          let notice = accessNotice {
+                    articleAccessBanner(notice, tab: activeTab)
                 }
 
                 if let activeTab {
@@ -1171,6 +1178,8 @@ struct NativeArticleReaderView: View {
         scrollTracker.y = 0
         scrollTracker.ratio = 0
         hasShownResumeToast = false
+        accessNotice = nil
+        dismissedAccessNotice = false
         activeBodyHTML = itemInitialHTML
         syncQuickBookmarkedState()
 
@@ -1192,13 +1201,21 @@ struct NativeArticleReaderView: View {
             showStatus("Checked in today · 1 article read")
         }
 
-        let cachedPlainCount = HTMLTextExtractor.plainText(from: activeBodyHTML, maxLength: 0).count
-        let shouldFetchFull: Bool
-        if bookmark != nil {
-            shouldFetchFull = itemResolvedURL != nil && (bookmarkCachedHTML.isEmpty || cachedPlainCount < 1200)
+        let cachedPlainText = HTMLTextExtractor.plainText(from: activeBodyHTML, maxLength: 0)
+        let hasStoredSession: Bool
+        if let url = itemResolvedURL {
+            let usesSession = SiteAuthSessionManager.shared.usesWebSession(for: url)
+            let hasCookies = await SiteAuthSessionManager.shared.hasStoredCookies(for: url)
+            hasStoredSession = usesSession || hasCookies
         } else {
-            shouldFetchFull = cachedPlainCount < 360 && itemResolvedURL != nil
+            hasStoredSession = false
         }
+        let shouldFetchFull = ArticleAccessPolicy.shouldAttemptFullTextFetch(
+            existingPlainText: cachedPlainText,
+            url: itemResolvedURL,
+            isBookmark: bookmark != nil,
+            hasStoredSession: hasStoredSession
+        )
 
         if shouldFetchFull && bookmark != nil && bookmarkCachedHTML.isEmpty {
             isFetchingFullText = true
@@ -1254,6 +1271,98 @@ struct NativeArticleReaderView: View {
         }
     }
 
+    private func articleAccessBanner(_ notice: ArticleAccessNotice, tab: BrowserTabAdapter?) -> some View {
+        let isSubscription: Bool
+        let iconName: String
+        let iconColor: Color
+        let title: String
+        let subtitle: String
+        let primaryTitle: String
+        let secondaryTitle: String
+
+        switch notice {
+        case .subscriptionRequired(let host, let hasStoredSession):
+            isSubscription = true
+            iconName = "lock.doc.fill"
+            iconColor = ChromaPalette.starAmber
+            title = hasStoredSession
+                ? "Preview Only · Session May Have Expired"
+                : "Partial Content · Sign-In Required"
+            subtitle = hasStoredSession
+                ? "Only a preview loaded from \(host). Sign in again or open Web to read the full article."
+                : "\(host) requires a subscription or sign-in for the full article."
+            primaryTitle = hasStoredSession ? "Sign In Again" : "Sign In"
+            secondaryTitle = "Web"
+        case .excerptOnly(let host):
+            isSubscription = false
+            iconName = "doc.text.magnifyingglass"
+            iconColor = accent.color
+            title = "Showing Feed Excerpt"
+            subtitle = "Full text from \(host) couldn’t be loaded automatically."
+            primaryTitle = "Web"
+            secondaryTitle = "Sign In"
+        }
+
+        return HStack(alignment: .center, spacing: ChromaSpacing.s) {
+            Image(systemName: iconName)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(iconColor)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                Text(subtitle)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            HStack(spacing: 6) {
+                Button(primaryTitle) {
+                    if isSubscription {
+                        showSiteLogin = true
+                    } else {
+                        switchDisplayMode(tab: tab)
+                    }
+                }
+                .font(.caption.weight(.semibold))
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+
+                Button(secondaryTitle) {
+                    if isSubscription {
+                        switchDisplayMode(tab: tab)
+                    } else {
+                        showSiteLogin = true
+                    }
+                }
+                .font(.caption.weight(.semibold))
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button {
+                    dismissedAccessNotice = true
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption2.bold())
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss notice")
+            }
+        }
+        .padding(.horizontal, ChromaSpacing.m)
+        .padding(.vertical, ChromaSpacing.xs)
+        .background(.ultraThinMaterial)
+        .overlay(alignment: .bottom) {
+            Divider().opacity(0.45)
+        }
+    }
+
     private func scheduleRenderWatchdogIfNeeded() {
         renderWatchdogTask?.cancel()
         let snapshotKey = itemUniqueKey
@@ -1304,13 +1413,27 @@ struct NativeArticleReaderView: View {
         defer { isFetchingFullText = false }
 
         let needsBookmarkBackfill = bookmark != nil && bookmarkCachedHTML.isEmpty
-        if let extracted = await ArticleContentFetcher.fetchExtractedArticle(
+        let existingPlain = HTMLTextExtractor.plainText(from: activeBodyHTML, maxLength: 0)
+        let usesSession = SiteAuthSessionManager.shared.usesWebSession(for: url)
+        let hasCookies = await SiteAuthSessionManager.shared.hasStoredCookies(for: url)
+        let hasStoredSession = usesSession || hasCookies
+        let outcome = await ArticleContentFetcher.fetchExtractedArticleOutcome(
             from: url,
+            existingPlainText: existingPlain,
+            forceWebSession: force && hasStoredSession,
             allowRenderedFallback: bookmark != nil || force
-        ) {
-            let currentPlain = HTMLTextExtractor.plainText(from: activeBodyHTML, maxLength: 0).count
+        )
+        accessNotice = outcome.accessNotice
+        if outcome.accessNotice == nil {
+            dismissedAccessNotice = false
+        }
+
+        if let extracted = outcome.article {
+            let currentPlain = existingPlain.count
             let fetchedPlain = HTMLTextExtractor.plainText(from: extracted.contentHTML, maxLength: 0).count
-            if force || needsBookmarkBackfill || fetchedPlain > currentPlain + 140 {
+            let shouldApply = outcome.shouldUseExtractedContent
+                && (force || needsBookmarkBackfill || fetchedPlain > currentPlain + 140)
+            if shouldApply {
                 activeBodyHTML = extracted.contentHTML
                 if let bookmark {
                     bookmark.cachedContentHTML = extracted.contentHTML
@@ -1321,6 +1444,7 @@ struct NativeArticleReaderView: View {
                     }
                     try? modelContext.save()
                 } else if let article,
+                          outcome.accessNotice == nil,
                           (article.contentHTML?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) {
                     article.contentHTML = extracted.contentHTML
                     try? modelContext.save()
@@ -1330,11 +1454,15 @@ struct NativeArticleReaderView: View {
                 let updatedHTML = buildHTMLForCurrentItem(bodyHTML: extracted.contentHTML)
                 if let existingSlug = readerURL?.lastPathComponent, mode == .nativeReader {
                     let banner: String
-                    switch extracted.engine {
-                    case "defuddle-auth": banner = "Full article · Signed-in Defuddle"
-                    case "fallback-auth": banner = "Full article · Signed-in Session"
-                    case "defuddle": banner = "Full article · Defuddle"
-                    default: banner = "Loaded full article"
+                    if outcome.accessNotice != nil {
+                        banner = "Loaded preview"
+                    } else {
+                        switch extracted.engine {
+                        case "defuddle-auth": banner = "Full article · Signed-in Defuddle"
+                        case "fallback-auth": banner = "Full article · Signed-in Session"
+                        case "defuddle": banner = "Full article · Defuddle"
+                        default: banner = "Loaded full article"
+                        }
                     }
                     await publishAndShowHTML(updatedHTML, slug: existingSlug, tab: session?.activeTab, banner: banner)
                     originalArticleHTML = updatedHTML
